@@ -1,49 +1,76 @@
 "use strict";
 
-let adminPeriod=L.activePeriod;
-let reminderFilter="all";
 const adminStart=()=>role==="admin";
 const openBills=()=>data.bills.filter(b=>!L.paymentOf(data,b.id));
 const formString=(fields,key)=>String(fields.get(key) ?? "");
 const adminPoints=()=>L.points.map(p=>[p.id,p.name+" · "+p.address]);
 
+
+const adminFeeQuery=()=>reviewQuery("admin-fees",{period:L.activePeriod,point:"all",status:"all"});
+const adminDebtQuery=()=>reviewQuery("admin-debt",{period:"all",status:"all",reminder:"all"});
+
 function adminHouseholds() {
+  const scope="admin-households", q=reviewQuery(scope,{point:"all",fee:"all"});
+  const households=data.households.filter(h=>matchesChoice(h.point,q.point) &&
+    matchesChoice(h.fee==null ? "default" : "custom",q.fee) && matchesHouse(q.search,h,L.point(h.point)?.name));
   return title("Hồ sơ hộ dân","Quản trị · Khu phố Nắng Mới")+
     `<section class="card"><div class="card-head"><h2>${data.households.length} hộ trong tuyến T03</h2>${button("Thêm hộ dân","admin-home")}</div>
-      ${data.households.map(h=>row(esc(h.name)+" · "+h.id,
-        esc(h.address)+" · "+L.point(h.point).name+" · "+(h.fee===null ? "Dùng phí mặc định của kỳ" : "Phí riêng "+amount(h.fee)),
-        button("Sửa hồ sơ & phí","admin-home",h.id,"secondary"))).join("")}</section>`;
+      ${reviewBar(scope,q,[["point","Điểm thu gom",allChoices(pointChoices())],
+        ["fee","Loại phí",allChoices([["default","Phí mặc định"],["custom","Phí riêng"]])]],data.households.length,households.length,"Mã hộ, tên hộ hoặc địa chỉ")}
+      ${households.length ? households.map(h=>row(esc(h.name)+" · "+h.id,
+        esc(h.address)+" · "+L.point(h.point).name+" · "+(h.fee==null ? "Dùng phí mặc định của kỳ" : "Phí riêng "+amount(h.fee)),
+        button("Sửa hồ sơ & phí","admin-home",h.id,"secondary"))).join("") : noReviewMatches}</section>`;
 }
+
 function adminFees() {
+  const scope="admin-fees", q=adminFeeQuery();
   const months=Array.from(new Set([L.activePeriod,...periods()])).sort().reverse();
+  const records=data.households.map(h=>{
+    const b=L.billById(data,L.billRef(h.id,q.period));
+    return {h,b,p:b && L.paymentOf(data,b.id)};
+  });
+  const rows=records.filter(({h,b,p})=>matchesChoice(h.point,q.point) && matchesHouse(q.search,h,b?.id) &&
+    (b ? matchesBillStatus(b,p,q.status) : matchesChoice("missing",q.status)));
   return title("Biểu phí & kỳ thu","Phí riêng theo hộ được dùng khi lập kỳ mới. Phiếu chưa thanh toán có thể chỉnh riêng.")+
     `<section class="card"><div class="card-head"><h2>Phiếu phí theo hộ</h2>${button("Lập kỳ thu","issue-period")}</div>
-    <div class="filters"><div><label for="admin-period">Kỳ thu</label>${select("admin-period",months.map(v=>[v,periodText(v)]),adminPeriod)}</div></div>
-    ${data.households.map(h=>{
-      const b=L.billById(data,L.billRef(h.id,adminPeriod)), p=b && L.paymentOf(data,b.id);
-      return row(esc(h.name)+" · "+h.id,b ? b.id+" · Hạn "+day(b.due) : "Chưa có phiếu cho kỳ này",
-        b ? `<div class="pair"><strong>${amount(L.amountOf(b))}</strong>${p ? badge("Đã thanh toán") : openBillBadge(b)+button("Chỉnh phí phiếu này","admin-fee",b.id,"secondary")}</div>`
-          : button("Lập phiếu cho hộ","admin-issue-house",h.id,"secondary"));
-    }).join("")}</section>`;
+    ${reviewBar(scope,q,[["period","Kỳ thu",months.map(v=>[v,periodText(v)])],["point","Điểm thu gom",allChoices(pointChoices())],
+      ["status","Trạng thái",allChoices([...payerStatuses,["missing","Chưa lập phiếu"]])]],records.length,rows.length,"Mã hộ, tên, địa chỉ hoặc mã phiếu")}
+    ${rows.length ? rows.map(({h,b,p})=>row(esc(h.name)+" · "+h.id,b ? b.id+" · Hạn "+day(b.due) : "Chưa có phiếu cho kỳ này",
+      b ? `<div class="pair"><strong>${amount(L.amountOf(b))}</strong>${p ? badge("Đã thanh toán") : openBillBadge(b)+button("Chỉnh phí phiếu này","admin-fee",b.id,"secondary")}</div>`
+        : button("Lập phiếu cho hộ","admin-issue-house",h.id,"secondary"))).join("") : noReviewMatches}</section>`;
+}
+
+function filterDebt(records,q,date=today()) {
+  return records.bills.filter(b=>{
+    if (L.paymentOf(records,b.id) || !matchesChoice(b.period,q.period)) return false;
+    const statusOk=q.status==="reported" ? Boolean(cashReport(b,records)) :
+      q.status==="pastdue" ? overdueDays(b,date)>0 : q.status==="current" ? overdueDays(b,date)===0 : true;
+    const told=L.hasReminder(records,b.id,date);
+    return statusOk && matchesChoice(told ? "sent" : "unsent",q.reminder) &&
+      matchesHouse(q.search,L.home(records,b.houseId),b.id,b.specialId,billName(b));
+  }).sort((a,b)=>a.due.localeCompare(b.due));
 }
 function adminReminders() {
-  const pending=openBills();
-  const past=pending.filter(b=>overdueDays(b)>0);
-  const ready=past.filter(b=>!L.hasReminder(data,b.id,today()));
-  const cutoff=pending.slice().sort((a,b)=>a.due.localeCompare(b.due));
-  const rows=reminderFilter==="past" ? cutoff.filter(b=>overdueDays(b)>0) : cutoff;
+  const scope="admin-debt", q=adminDebtQuery(), todayDate=today();
+  const pending=openBills(), rows=filterDebt(data,q,todayDate);
+  const past=rows.filter(b=>overdueDays(b,todayDate)>0);
+  const ready=past.filter(b=>!L.hasReminder(data,b.id,todayDate));
   return title("Công nợ & nhắc phí","Quản trị · Thông báo gửi trong ứng dụng")+
-    group([stat("Phiếu chưa trả",pending.length),stat("Tiền còn phải thu",amount(pending.reduce((sum,b)=>sum+L.amountOf(b),0))),
-      stat("Phiếu quá hạn",past.length),stat("Nợ quá hạn",amount(past.reduce((sum,b)=>sum+L.amountOf(b),0)))])+
-    `<section class="card section"><div class="card-head"><h2>Danh sách công nợ</h2>
-      ${ready.length ? button("Nhắc các phiếu quá hạn","admin-remind-overdue") : ""}</div>
-      <div class="filters"><div><label for="reminder-filter">Trạng thái</label>${select("reminder-filter",[["all","Tất cả chưa trả"],["past","Quá hạn"]],reminderFilter)}</div></div>
-      ${rows.length ? rows.map(b=>{
-        const h=L.home(data,b.houseId),sent=L.hasReminder(data,b.id,today());
-        return row(esc(h.name)+" · "+b.id,"Hạn "+day(b.due)+" · "+h.id,
-          `<div class="pair"><strong>${amount(L.amountOf(b))}</strong>${openBillBadge(b)}
-            ${sent ? badge("Đã nhắc hôm nay","info") : button("Nhắc trong app","admin-remind",b.id,"secondary")}</div>`);
-      }).join("") : '<p class="empty">Không có phiếu trong nhóm này.</p>'}</section>`;
+    `<section class="card"><div class="card-head"><h2>Danh sách công nợ</h2>
+      ${ready.length ? button("Nhắc phiếu quá hạn trong kết quả","admin-remind-overdue") : ""}</div>
+      ${reviewBar(scope,q,[["period","Kỳ thu",allChoices(periodChoices(),"Tất cả kỳ")],
+        ["status","Trạng thái",allChoices([["pastdue","Quá hạn"],["current","Chưa quá hạn"],["reported","Hộ báo đã nộp tiền mặt"]])],
+        ["reminder","Nhắc phí",allChoices([["sent","Đã nhắc hôm nay"],["unsent","Chưa nhắc hôm nay"]])]],
+        pending.length,rows.length,"Mã hộ, tên, địa chỉ hoặc mã phiếu")}
+    </section>`+
+    `<div class="section">${group([stat("Phiếu chưa trả",rows.length),stat("Tiền còn phải thu",amount(rows.reduce((sum,b)=>sum+L.amountOf(b),0))),
+      stat("Phiếu quá hạn",past.length),stat("Nợ quá hạn",amount(past.reduce((sum,b)=>sum+L.amountOf(b),0)))])}</div>`+
+    `<section class="card section">${rows.length ? rows.map(b=>{
+      const h=L.home(data,b.houseId),sent=L.hasReminder(data,b.id,todayDate);
+      return row(esc(h.name)+" · "+b.id,"Hạn "+day(b.due)+" · "+h.id,
+        `<div class="pair"><strong>${amount(L.amountOf(b))}</strong>${openBillBadge(b)}
+          ${sent ? badge("Đã nhắc hôm nay","info") : button("Nhắc trong app","admin-remind",b.id,"secondary")}</div>`);
+    }).join("") : noReviewMatches}</section>`;
 }
 function residentNotifications() {
   const items=data.reminders.filter(item=>item.houseId===household).slice().reverse();
@@ -53,7 +80,7 @@ function residentNotifications() {
       return row("Phí rác kỳ "+periodText(b.period)+" · "+b.id,
         clock(item.at)+" · "+amount(L.amountOf(b))+" · Hạn "+day(b.due),
         `<div class="pair">${p ? badge("Đã thanh toán") : openBillBadge(b)}
-          ${!p ? button("Thanh toán","resident-pay",b.id,"compact") : ""}
+          ${!p ? button(cashReport(b) ? "Xem báo nộp" : "Thanh toán","resident-pay",b.id,"compact") : ""}
           ${item.readAt ? "" : button("Đánh dấu đã đọc","read-reminder",item.id,"secondary compact")}</div>`);
     }).join("") : '<p class="empty">Chưa có thông báo nhắc phí.</p>'}</section>`;
 }
@@ -89,6 +116,7 @@ Object.assign(commands,{
     if (!adminStart()) return;
     const h=L.home(data,id);
     if (!h) return;
+    const {period:adminPeriod}=adminFeeQuery();
     const example=data.bills.find(b=>b.period===adminPeriod);
     show("Lập phiếu cho hộ",detail([["Hộ",esc(h.name)+" · "+h.id],["Kỳ thu",periodText(adminPeriod)]])+confirmForm("admin-issue-house",
       `<label for="single-due">Hạn đóng</label><input type="date" id="single-due" name="single-due" value="${example?.due ?? adminPeriod+"-10"}" required>
@@ -108,16 +136,17 @@ Object.assign(commands,{
   },
   "admin-remind-overdue"() {
     if (!adminStart()) return;
-    const count=openBills().filter(b=>overdueDays(b)>0 && !L.hasReminder(data,b.id,today())).length;
+    const count=filterDebt(data,adminDebtQuery()).filter(b=>overdueDays(b)>0 && !L.hasReminder(data,b.id,today())).length;
     if (!count) return;
     show("Nhắc các phiếu quá hạn",`<p class="note">${count} phiếu quá hạn chưa được nhắc hôm nay. Hộ dân nhận thông báo trong ứng dụng.</p>`,
       actions(button("Gửi thông báo quá hạn","admin-send-overdue")));
   },
   "admin-send-overdue"() {
     if (!adminStart()) return;
+    const q=adminDebtQuery();
     return mutate((d,at)=>{
       const date=today(at);
-      const eligible=d.bills.filter(b=>!L.paymentOf(d,b.id) && overdueDays(b,date)>0 && !L.hasReminder(d,b.id,date));
+      const eligible=filterDebt(d,q,date).filter(b=>overdueDays(b,date)>0 && !L.hasReminder(d,b.id,date));
       for (const b of eligible) L.sendReminder(d,b.id,at,date);
       return eligible.length;
     },count=>count ? "Đã gửi nhắc "+count+" phiếu quá hạn." : "Các phiếu đủ điều kiện đã được nhắc.");
@@ -161,13 +190,8 @@ forms.issue=async(form,fields)=>{
   const period=fields.get("issue-period");
   await mutate(d=>L.issuePeriod(d,period,fields.get("issue-due"),Number(fields.get("issue-fee"))),
     count=>"Đã lập "+count+" phiếu phí kỳ "+periodText(period)+".");
-  adminPeriod=period;
+  reviewCriteria.set("admin-fees",{period});
   render();
 };
 
-document.addEventListener("change",event=>{
-  const {id,value}=event.target;
-  if (id==="admin-period" && role==="admin") {adminPeriod=value;render();}
-  if (id==="reminder-filter" && role==="admin") {reminderFilter=value;render();}
-});
 render();

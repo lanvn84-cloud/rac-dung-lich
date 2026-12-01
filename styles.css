@@ -155,3 +155,16 @@ dialog textarea{min-height:72px;resize:vertical}
 .workspace .tabs{min-width:0;max-width:100%}
 
 .tab-count{display:inline-block;min-width:1.4rem;margin-inline-start:5px;padding:1px 5px;border-radius:12px;background:var(--sky);color:var(--blue);font-weight:750;text-align:center;font-size:.77rem}
+
+.review-controls .filters{margin-bottom:6px}
+.review-controls .filter-field{min-width:0;max-width:100%}
+.review-controls .filter-field .select-wrap{max-width:100%}
+.review-controls select{width:100%;max-width:100%;text-overflow:ellipsis}
+.review-controls .filter-actions{display:flex;gap:6px;flex-wrap:wrap}
+.review-count{margin:0 0 10px}
+@media(max-width:610px){
+  .review-controls .search{flex-basis:100%}
+  .review-controls .filter-field{flex:1 1 130px}
+  .review-controls .filter-field .select-wrap{width:100%}
+  .review-controls .filter-actions{width:100%}
+}

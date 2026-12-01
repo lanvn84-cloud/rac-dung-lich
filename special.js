@@ -7,7 +7,7 @@ const serviceState={
   declined:["Hộ từ chối","neutral"],cancelled:["Đã hủy","neutral"],passed:["Tổ không thu mua","neutral"],
 };
 const unitType={ward:"Phường / xã",collector:"Đơn vị thu gom"};
-let requestFilter="pending";
+const specialScope = () => role+"-special";
 
 function localRequests() {
   const entries=S.requests(data);
@@ -61,12 +61,23 @@ function serviceDetail(r) {
     ${proof}${quoteState}${collection}${payout}</div>`;
 }
 function renderSpecial() {
-  const rows=localRequests().slice().reverse().filter(r=>requestFilter==="all" || S.pending(r));
+  const scope=specialScope(), q=reviewQuery(scope,{status:"pending",kind:"all",point:"all"});
+  const records=localRequests();
+  const rows=records.slice().reverse().filter(r=>{
+    const h=L.home(data,r.houseId);
+    const stateOk=q.status==="pending" ? S.pending(r) : matchesChoice(r.state,q.status);
+    return stateOk && matchesChoice(r.kind,q.kind) && matchesChoice(r.point,q.point) &&
+      matchesHouse(q.search,h,r.id,r.title,r.description,r.contact,r.phone,r.billId,serviceKind[r.kind],r.appointment?.collectorId,
+        r.appointment ? operatorName(r.appointment.collectorId) : "");
+  });
+  const choices=[["status","Trạng thái",[["pending","Đang xử lý"],["all","Tất cả yêu cầu"],
+    ...Object.entries(serviceState).map(([key,[label]])=>[key,label])]],["kind","Loại yêu cầu",allChoices(Object.entries(serviceKind))]];
+  if (role!=="resident") choices.push(["point","Điểm thu gom",allChoices(pointChoices())]);
   const hotline=role==="resident" ? "Hẹn lấy đồ cồng kềnh hoặc hỏi tổ thu gom có nhận mua đồ cũ." :
     role==="crew" ? operatorName(operator)+" · Theo dõi các điểm có yêu cầu đặc biệt" : "Theo dõi báo phí, lịch hẹn và hoàn tất yêu cầu";
-  const billed=localRequests().map(r=>r.billId && L.billById(data,r.billId)).filter(Boolean);
+  const billed=rows.map(r=>r.billId && L.billById(data,r.billId)).filter(Boolean);
   const paid=billed.map(b=>L.paymentOf(data,b.id)).filter(Boolean);
-  const payouts=localRequests().reduce((sum,r)=>sum+(r.paidOut?.amount ?? 0),0);
+  const payouts=rows.reduce((sum,r)=>sum+(r.paidOut?.amount ?? 0),0);
   const overview=role==="office" ? group([
     stat("Phí thu gom phát sinh",amount(billed.reduce((sum,b)=>sum+L.amountOf(b),0))),
     stat("Hộ đã trả",amount(L.totalPayments(paid))),
@@ -74,20 +85,24 @@ function renderSpecial() {
   ]) : "";
   return title("Thu gom đặc biệt",hotline)+overview+
     `<section class="card ${overview ? "section" : ""}"><div class="card-head"><h2>Yêu cầu & lịch hẹn</h2>${role==="resident" ? button("Tạo yêu cầu","special-new") : ""}</div>
-    <div class="filters"><div><label for="special-filter">Trạng thái</label>${select("special-filter",[["pending","Đang xử lý"],["all","Tất cả yêu cầu"]],requestFilter)}</div></div>
+    ${reviewBar(scope,q,choices,records.length,rows.length,"Mã yêu cầu, hộ, món đồ hoặc liên hệ")}
     ${rows.length ? rows.map(r=>{
       const h=L.home(data,r.houseId);
       const a=r.appointment;
       const lines=[r.id,serviceKind[r.kind],esc(h.name),a ? day(a.day)+" · "+a.start+"–"+a.end : ""];
       return row(esc(r.title),lines.filter(Boolean).join(" · "),
         `<div class="pair">${badge(...serviceState[r.state])}${button("Xem yêu cầu","special-open",r.id,"secondary compact")}</div>`);
-    }).join("") : '<p class="empty">Chưa có yêu cầu trong nhóm này.</p>'}</section>`;
+    }).join("") : noReviewMatches}</section>`;
 }
 function rolloutAdmin() {
-  const entries=(data.rollout ?? []).slice().reverse();
+  const scope="admin-rollout", q=reviewQuery(scope,{type:"all"});
+  const records=data.rollout ?? [];
+  const entries=records.slice().reverse().filter(entry=>matchesChoice(entry.type,q.type) &&
+    matchesSearch(q.search,entry.id,entry.unit,entry.area,entry.person,entry.phone,unitType[entry.type]));
   return title("Triển khai địa phương","Gói dùng thử phần mềm miễn phí cho phường và đơn vị thu gom")+
     `<section class="card"><div class="card-head"><h2>Đơn vị đăng ký</h2>${button("Mở form đăng ký","rollout","", "secondary")}</div>
-      ${entries.length ? entries.map(e=>row(esc(e.unit)+" · "+unitType[e.type],esc(e.area)+" · "+esc(e.person)+" · "+esc(e.phone),badge("Bản dùng thử","info"))).join("") : '<p class="empty">Chưa có đơn vị đăng ký trong trình duyệt này.</p>'}</section>`;
+      ${reviewBar(scope,q,[["type","Loại đơn vị",allChoices(Object.entries(unitType))]],records.length,entries.length,"Đơn vị, địa bàn hoặc liên hệ")}
+      ${entries.length ? entries.map(e=>row(esc(e.unit)+" · "+unitType[e.type],esc(e.area)+" · "+esc(e.person)+" · "+esc(e.phone),badge("Bản dùng thử","info"))).join("") : noReviewMatches}</section>`;
 }
 for (const key of Object.keys(sections)) {
   sections[key].special="Thu gom đặc biệt";
@@ -210,7 +225,8 @@ Object.assign(commands,{
     const person=operator;
     await mutate((d,at)=>S.complete(d,id,person,today(at),at),
       r=>r.billId ? "Đã thu gom. Phiếu phí "+r.billId+" đã sẵn sàng." : "Đã ghi nhận khoản chi mua đồ.");
-    requestFilter="all";
+    const scope=specialScope();
+    reviewCriteria.set(scope,{...reviewQuery(scope),status:"all"});
     render();
     openSpecial(id);
   },
@@ -250,11 +266,5 @@ Object.assign(forms,{
       unit:formValue(fields,"rollout-unit"),person:formValue(fields,"rollout-person"),phone:formValue(fields,"rollout-phone")};
     return mutate((d,at)=>S.register(d,values,at),"Đã lưu đăng ký mẫu để Quản trị theo dõi.");
   },
-});
-document.addEventListener("change",event=>{
-  if (event.target.id==="special-filter") {
-    requestFilter=event.target.value;
-    render();
-  }
 });
 render();

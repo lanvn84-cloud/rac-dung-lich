@@ -44,8 +44,7 @@ let role = "resident";
 let tab = "home";
 let household = "HG-028";
 let operator = "NV-01";
-let crewPeriod = L.activePeriod;
-let ledgerQuery = {period:L.activePeriod, method:"all", search:""};
+const reviewCriteria = new Map();
 let toastTimer;
 let previewAction = null;
 
@@ -66,6 +65,50 @@ function options(elements,selected) {
 function select(id,entries,selected) {
   return `<span class="select-wrap"><select id="${id}" name="${id}">${options(entries,selected)}</select></span>`;
 }
+function reviewQuery(scope,defaults={}) {return {search:"",...defaults,...reviewCriteria.get(scope)};}
+const allChoices = (choices,label="Tất cả") => [["all",label],...choices];
+const periodChoices = () => periods().map(v=>[v,periodText(v)]);
+const pointChoices = () => L.points.map(p=>[p.id,p.name+" · "+p.address]);
+const collectorChoices = () => L.collectors.map(c=>[c.id,c.name]);
+const matchesChoice = (value,choice) => !choice || choice==="all" || value===choice;
+const searchKey = value => String(value ?? "").normalize("NFD").toLocaleLowerCase("vi-VN").replace(/[\u0300-\u036f]/g,"").replace(/đ/g,"d").replace(/[^a-z0-9]+/g," ").trim();
+function matchesSearch(query,...values) {
+  const words=searchKey(query).split(" ").filter(Boolean);
+  const target=searchKey(values.join(" ")), parts=target.split(" "), compact=target.replaceAll(" ","");
+  return words.every(word=>parts.some(part=>part.startsWith(word)) || /\d/.test(word) && compact.includes(word));
+}
+const matchesHouse = (q,h,...other) => matchesSearch(q,h?.id,h?.name,h?.address,...other);
+function reviewBar(scope,q,filters,total,shown,hint) {
+  const searchId=scope+"-search";
+  return `<div class="review-controls"><form class="filters" data-form="review-filter" data-id="${scope}" aria-label="Tìm kiếm và lọc">
+    <div class="search"><label for="${searchId}">Tìm kiếm</label><input id="${searchId}" name="search" type="search" maxlength="100" value="${esc(q.search)}" placeholder="${esc(hint)}"></div>
+    ${filters.map(([key,label,items])=>{
+      const id=scope+"-"+key;
+      return `<div class="filter-field"><label for="${id}">${label}</label><span class="select-wrap"><select id="${id}" name="${key}">${options(items,q[key])}</select></span></div>`;
+    }).join("")}
+    <div class="filter-actions"><button class="btn secondary" type="submit">Lọc</button>${button("Xóa lọc","clear-review",scope,"secondary")}</div>
+    </form><p class="small sub review-count" role="status">Hiển thị ${shown} / ${total} kết quả</p></div>`;
+}
+const noReviewMatches = '<p class="empty">Không có kết quả phù hợp.</p>';
+const cashReport = (bill,records=data) => records.cashReports?.[bill.id];
+const payerStatuses = [["paid","Đã thanh toán"],["unpaid","Chưa thanh toán"],["pastdue","Quá hạn"],["reported","Hộ báo đã nộp tiền mặt"]];
+const reconcileStatuses = [["pending","Chờ bàn giao"],["short","Lô thiếu tiền"],["cleared","Đã gạch nợ"]];
+function matchesBillStatus(b,p,choice) {
+  if (!choice || choice==="all") return true;
+  if (choice==="paid") return Boolean(p);
+  if (choice==="unpaid") return !p;
+  if (choice==="pastdue") return !p && overdueDays(b)>0;
+  if (choice==="reported") return !p && Boolean(cashReport(b));
+  return Boolean(p) && L.reconciliation(data,p).state===choice;
+}
+function matchesBillSearch(q,b,p) {
+  return matchesHouse(q,L.home(data,b.houseId),b.id,b.householdName,b.householdAddress,billName(b),b.specialId,p?.id,p?.collectorId,p?.collectorId ? operatorName(p.collectorId) : "");
+}
+function applyReview(form,fields) {
+  reviewCriteria.set(form.dataset.id,Object.fromEntries(fields));
+  render();
+}
+
 function detail(pairs) {
   return `<dl class="detail">${pairs.map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`;
 }
@@ -101,10 +144,11 @@ function maybeReceipt(payment) {
   return actions(button("Phiếu thu","receipt",payment.id,"secondary compact"),button("Hóa đơn mẫu","invoice",payment.id,"secondary compact"));
 }
 function residentPayment(bill, includeDetail=false) {
-  return actions(button("Thanh toán","resident-pay",bill.id),
+  return actions(button(cashReport(bill) ? "Xem báo nộp" : "Thanh toán","resident-pay",bill.id),
     includeDetail ? button("Chi tiết phiếu phí","bill",bill.id,"secondary") : "");
 }
 function openBillBadge(bill) {
+  if (cashReport(bill)) return badge("Hộ báo đã nộp · chờ tổ xác nhận","info");
   const overdue=overdueDays(bill);
   return overdue ? badge("Quá hạn "+overdue+" ngày","problem") : badge("Chờ thanh toán","warn");
 }
@@ -169,16 +213,18 @@ function residentSchedule() {
     `<section class="card"><h2>Các lượt thu trong tuần</h2>${scheduleRows(h)}</section>`;
 }
 function residentHistory() {
-  const records=data.bills.filter(b=>b.houseId===household);
-  if (!records.length) return title("Lịch sử thanh toán & hóa đơn",esc(L.home(data,household).name))+'<p class="empty">Hộ chưa có phiếu phí.</p>';
-  return title("Lịch sử thanh toán & hóa đơn",esc(L.home(data,household).name)+" · "+household) +
-    `<section class="card"><h2>Các kỳ thu phí</h2>${records.map(b=>{
+  const scope="resident-history", q=reviewQuery(scope,{period:"all",status:"all"});
+  const records=data.bills.filter(b=>b.houseId===household), bills=queryBills(q,records);
+  return title("Lịch sử thanh toán & hóa đơn",esc(L.home(data,household).name)+" · "+household)+
+    `<section class="card"><h2>Các kỳ thu phí</h2>
+    ${reviewBar(scope,q,[["period","Kỳ thu",allChoices(periodChoices(),"Tất cả kỳ")],["status","Trạng thái",allChoices(payerStatuses)]],records.length,bills.length,"Mã phiếu hoặc loại phí")}
+    ${bills.length ? bills.map(b=>{
       const p=L.paymentOf(data,b.id);
-      return row(billName(b)+" · "+amount(L.amountOf(b)),
-        b.id+" · "+(p ? labels[p.method]+" · "+clock(p.at) : "Hạn "+day(b.due)),
+      return row(billName(b)+" · "+amount(L.amountOf(b)),b.id+" · "+(p ? labels[p.method]+" · "+clock(p.at) : "Hạn "+day(b.due)),
         `<div class="pair">${p ? badge("Đã trả")+maybeReceipt(p) : openBillBadge(b)+residentPayment(b)}</div>`);
-    }).join("")}</section>`;
+    }).join("") : noReviewMatches}</section>`;
 }
+
 function residentFeedback() {
   const tickets=data.tickets.filter(t=>t.houseId===household).slice().reverse();
   return title("Phản ánh thu gom",esc(L.home(data,household).name)+" · "+household)+
@@ -203,43 +249,48 @@ function crewToday() {
       ${assigned.length ? assigned.map(t=>houseTicketRow(t,button("Đã xử lý","resolve",t.id,"compact"))).join("") : '<p class="empty">Chưa có phản ánh được giao.</p>'}</section></div>`;
 }
 function crewCollect() {
+  const scope="crew-collect", q=reviewQuery(scope,{period:L.activePeriod,status:"all"});
   const c=L.collector(operator);
-  const bills=data.bills.filter(b=>b.period===crewPeriod && L.canCollectBill(data,operator,b));
+  const records=data.bills.filter(b=>L.canCollectBill(data,operator,b)), bills=queryBills(q,records);
   return title("Thu phí tại cửa",c.name+" · Tuyến T03")+
-    `<section class="card"><div class="card-head"><h2>Phiếu phí trong tuyến</h2>
-    <div class="context"><label for="crew-period">Kỳ thu</label>${select("crew-period",periods().map(v=>[v,periodText(v)]),crewPeriod)}</div></div>
-    ${bills.map(b=>{
-      const p=L.paymentOf(data,b.id),h=L.home(data,b.houseId);
+    `<section class="card"><h2>Phiếu phí trong tuyến</h2>
+    ${reviewBar(scope,q,[["period","Kỳ thu",allChoices(periodChoices(),"Tất cả kỳ")],["status","Trạng thái",allChoices(payerStatuses)]],records.length,bills.length,"Mã hộ, tên, địa chỉ hoặc mã phiếu")}
+    ${bills.length ? bills.map(b=>{
+      const p=L.paymentOf(data,b.id), h=L.home(data,b.houseId);
       return row(esc(h.name)+" · "+h.id+" · "+amount(L.amountOf(b)),esc(h.address)+" · "+b.id+" · "+billName(b),
         p ? `<div class="pair">${badge("Đã thanh toán")}${button("Xem phiếu thu","receipt",p.id,"secondary compact")}</div>`
-          : actions(button("Thanh toán","crew-pay",b.id)));
-    }).join("")}</section>`;
+          : `<div class="pair">${cashReport(b) ? badge("Hộ báo đã nộp","info") : ""}${button("Thanh toán","crew-pay",b.id)}</div>`);
+    }).join("") : noReviewMatches}</section>`;
 }
-
 function dispatchRoute() {
+  const scope="dispatch-route", q=reviewQuery(scope,{status:"all"});
+  const points=L.points.filter(p=>matchesChoice(data.route.stops[p.id],q.status) && matchesSearch(q.search,p.id,p.name,p.address,data.route.incidents[p.id]));
   return title("Điều phối tuyến T03",day(L.visitDay)+" · Khu phố Nắng Mới")+
     `<section class="card"><div class="card-head"><h2>${slot(data)}</h2>${button("Đổi khung giờ","change-route","","secondary")}</div>
-    ${L.points.map(p=>row(p.name+" · "+p.address,routeSpecialLabel(p.id,null,data.route.incidents[p.id] ? esc(data.route.incidents[p.id]) : "Tổ T03"),
-      `<div class="pair">${badge(...stopState[data.route.stops[p.id]])}${data.route.stops[p.id]==="issue" ? button("Yêu cầu quay lại","retry-stop",p.id,"secondary compact") : ""}</div>`)).join("")}</section>`;
+    ${reviewBar(scope,q,[["status","Trạng thái",allChoices(Object.entries(stopState).map(([key,[label]])=>[key,label]))]],L.points.length,points.length,"Mã điểm, tên điểm hoặc địa chỉ")}
+    ${points.length ? points.map(p=>row(p.name+" · "+p.address,routeSpecialLabel(p.id,null,data.route.incidents[p.id] ? esc(data.route.incidents[p.id]) : "Tổ T03"),
+      `<div class="pair">${badge(...stopState[data.route.stops[p.id]])}${data.route.stops[p.id]==="issue" ? button("Yêu cầu quay lại","retry-stop",p.id,"secondary compact") : ""}</div>`)).join("") : noReviewMatches}</section>`;
 }
 function dispatchQueue() {
+  const scope="dispatch-queue", q=reviewQuery(scope,{status:"all",collector:"all"});
+  const tickets=data.tickets.slice().reverse().filter(t=>matchesChoice(t.status,q.status) &&
+    matchesChoice(t.assignedTo ?? "unassigned",q.collector) &&
+    matchesHouse(q.search,L.home(data,t.houseId),t.id,t.note,L.feedbackTopics[t.topic],t.assignedTo ? operatorName(t.assignedTo) : ""));
   return title("Phân công phản ánh",day(L.visitDay)+" · Khu phố Nắng Mới")+
     `<section class="card"><h2>Phản ánh hộ dân</h2>
-      ${data.tickets.length ? data.tickets.slice().reverse().map(t=>houseTicketRow(t,t.status==="new" ? button("Giao người xử lý","assign",t.id) : "")).join("") : '<p class="empty">Chưa có phản ánh.</p>'}
-    </section>`;
+    ${reviewBar(scope,q,[["status","Trạng thái",allChoices(Object.entries(ticketState).map(([key,[label]])=>[key,label]))],
+      ["collector","Người xử lý",allChoices([["unassigned","Chưa phân công"],...collectorChoices()])]],data.tickets.length,tickets.length,"Mã phản ánh, hộ hoặc nội dung")}
+    ${tickets.length ? tickets.map(t=>houseTicketRow(t,t.status==="new" ? button("Giao người xử lý","assign",t.id) : "")).join("") : noReviewMatches}</section>`;
 }
-
-function queryBills(criteria) {
-  const query=criteria.search.trim().toLocaleLowerCase("vi-VN");
-  return data.bills.filter(b=>{
-    if (criteria.period!=="all" && b.period!==criteria.period) return false;
+function queryBills(q,records=data.bills) {
+  return records.filter(b=>{
     const p=L.paymentOf(data,b.id);
-    const h=L.home(data,b.houseId);
-    const tags=[b.id,b.specialId,billName(b),h.id,h.name,p?.id,p?.collectorId,p?.collectorId ? operatorName(p.collectorId) : ""].join(" ").toLocaleLowerCase("vi-VN");
-    const statusMatches=criteria.method==="pastdue" ? !p && overdueDays(b)>0 : (p?.method ?? "unpaid")===criteria.method;
-    return (criteria.method==="all" || statusMatches) && tags.includes(query);
+    const collector=p ? p.collectorId ?? (p.method==="cash" ? "unknown" : "self") : "";
+    return matchesChoice(b.period,q.period) && matchesChoice(p?.method,q.method) &&
+      matchesChoice(collector,q.collector) && matchesBillStatus(b,p,q.status) && matchesBillSearch(q.search,b,p);
   });
 }
+
 function officeOverview() {
   const bills=queryBills({period:L.activePeriod,method:"all",search:""});
   const paid=bills.map(b=>L.paymentOf(data,b.id)).filter(Boolean);
@@ -263,23 +314,23 @@ function officeOverview() {
       ${actions(button("Xem theo người thu","tab","handover"))}</section></div>`;
 }
 function officeLedger() {
-  const bills=queryBills(ledgerQuery);
+  const scope="office-ledger", q=reviewQuery(scope,{period:L.activePeriod,method:"all",status:"all",collector:"all"});
+  const bills=queryBills(q);
+  const methods=[["qr","QR"],["cash","Tiền mặt"],...(data.payments.some(p=>p.method==="wallet") ? [["wallet","Ví (giao dịch cũ)"]] : [])];
   return title("Sổ thu & đối soát","Tra theo hộ, mã phiếu phí, giao dịch hoặc người thu")+
     `<section class="card"><div class="card-head"><h2>Các phiếu phí</h2>${button("Lập kỳ thu","issue-period","","secondary")}</div>
-    <form class="filters" data-form="filter-ledger">
-      <div><label for="ledger-period">Kỳ thu</label>${select("ledger-period",[["all","Tất cả kỳ"],...periods().map(v=>[v,periodText(v)])],ledgerQuery.period)}</div>
-      <div><label for="ledger-method">Hình thức / trạng thái</label>${select("ledger-method",[["all","Tất cả"],["qr","QR"],["cash","Tiền mặt"],...(data.payments.some(p=>p.method==="wallet") ? [["wallet","Ví (giao dịch cũ)"]] : []),["unpaid","Chưa trả"],["pastdue","Quá hạn"]],ledgerQuery.method)}</div>
-      <div class="search"><label for="ledger-search">Tìm phiếu</label><input id="ledger-search" name="ledger-search" maxlength="70" type="search" value="${esc(ledgerQuery.search)}" placeholder="Mã hộ hoặc mã phiếu"></div>
-      <button class="btn secondary" type="submit">Lọc</button>
-    </form>
+    ${reviewBar(scope,q,[["period","Kỳ thu",allChoices(periodChoices(),"Tất cả kỳ")],["method","Hình thức",allChoices(methods)],
+      ["status","Trạng thái",allChoices([...payerStatuses,...reconcileStatuses])],
+      ["collector","Người thu",allChoices([["self","Hộ tự thanh toán"],["unknown","Chưa xác định"],...collectorChoices()])]],data.bills.length,bills.length,"Mã hộ, phiếu, giao dịch hoặc người thu")}
     ${bills.length ? `<div class="table-wrap"><table class="ledger"><thead><tr><th scope="col">Hộ và phiếu</th><th scope="col">Số tiền</th><th scope="col">Hình thức</th><th scope="col">Giờ nhận</th><th scope="col">Người thu</th><th scope="col">Đối soát</th></tr></thead>
     <tbody>${bills.map(b=>{
       const p=L.paymentOf(data,b.id), rec=L.reconciliation(data,p), h=L.home(data,b.houseId);
       return `<tr><td><strong>${esc(h.name)} · ${h.id}</strong><br><button class="text-button" data-op="audit" data-id="${b.id}">${b.id}</button>${b.specialId ? '<br><small>Thu gom cồng kềnh</small>' : ""}</td>
         <td><strong>${amount(L.amountOf(b))}</strong></td><td>${p ? labels[p.method] : "Chưa trả"}</td><td>${p ? clock(p.at) : "—"}</td>
         <td>${p ? p.collectorId || p.method==="cash" ? operatorName(p.collectorId) : "Hộ tự trả" : "—"}</td><td>${p ? badge(...paymentState[rec.state]) : openBillBadge(b)}</td></tr>`;
-    }).join("")}</tbody></table></div>` : '<p class="empty">Không có phiếu phù hợp với bộ lọc.</p>'}</section>`;
+    }).join("")}</tbody></table></div>` : noReviewMatches}</section>`;
 }
+
 function peopleForCash() {
   return [...L.collectors.map(c=>c.id), ...(data.payments.some(p=>p.method==="cash" && !p.collectorId) ? [null] : [])];
 }
@@ -309,15 +360,29 @@ function cashCard(id, canSettle) {
     }).join("")}</section>`;
 }
 function officeHandover() {
+  const scope="office-handover", q=reviewQuery(scope,{status:"all"});
+  const people=peopleForCash();
+  const shown=people.filter(id=>{
+    const remaining=L.cashSummary(data,id).remaining;
+    return matchesSearch(q.search,id,operatorName(id)) && matchesChoice(remaining>0 ? "owing" : "settled",q.status);
+  });
   return title("Bàn giao tiền mặt","Theo từng người thu · Số còn phải nộp tính trên mọi kỳ")+
-    `<div class="grid equal">${peopleForCash().map(id=>cashCard(id,true)).join("")}</div>`;
+    `<section class="card">${reviewBar(scope,q,[["status","Trạng thái bàn giao",allChoices([["owing","Cần nộp"],["settled","Đã nộp đủ"]])]],people.length,shown.length,"Mã hoặc tên người thu")}</section>
+    <div class="grid equal section">${shown.length ? shown.map(id=>cashCard(id,true)).join("") : noReviewMatches}</div>`;
 }
 function crewCash() {
-  const summary=L.cashSummary(data,operator);
+  const scope="crew-cash", q=reviewQuery(scope,{period:"all",status:"all"});
+  const summary=L.cashSummary(data,operator), records=summary.payments.slice().reverse();
+  const shown=records.filter(p=>{
+    const b=L.billById(data,p.billId);
+    return matchesChoice(b.period,q.period) && matchesBillStatus(b,p,q.status) && matchesBillSearch(q.search,b,p);
+  });
   return title("Tiền mặt của tôi",operatorName(operator)+" · Tuyến T03")+
     `<div class="grid">${cashCard(operator,false)}<section class="card"><h2>Phiếu đã thu tiền mặt</h2>
-      ${summary.payments.length ? cashItems(summary.payments.slice().reverse()) : '<p class="empty">Chưa có phiếu tiền mặt.</p>'}</section></div>`;
+    ${reviewBar(scope,q,[["period","Kỳ thu",allChoices(periodChoices(),"Tất cả kỳ")],["status","Đối soát",allChoices(reconcileStatuses)]],records.length,shown.length,"Mã hoặc tên hộ, mã phiếu")}
+    ${shown.length ? cashItems(shown) : noReviewMatches}</section></div>`;
 }
+
 const views = {
   resident:{home:residentHome,schedule:residentSchedule,history:residentHistory,feedback:residentFeedback},
   crew:{today:crewToday,collect:crewCollect,cash:crewCash},
@@ -427,6 +492,7 @@ function batchForm(id,payments,batch) {
     "Xác nhận số thực nhận",{collector:id ?? "legacy",batch:batch?.id ?? "",payments:payments.map(p=>p.id).join(",")}));
 }
 const commands = {
+  "clear-review"(scope) {reviewCriteria.delete(scope);render();},
   tab(id) { if (Object.hasOwn(sections[role],id)) go(id); },
   close() {sheet.close();},
   print() {if(sheet.open) window.print();},
@@ -455,21 +521,35 @@ const commands = {
   "resident-pay"(id) {
     const b=visibleBill(id);
     if (role!=="resident" || !b || L.paymentOf(data,id)) return;
+    if (cashReport(b)) return commands["resident-cash"](id);
     paymentMenu(b,false);
   },
   "resident-cash"(id) {
     const b=visibleBill(id);
     if (role!=="resident" || !b || L.paymentOf(data,id)) return;
+    const sent=cashReport(b);
     const where=b.specialId ? "Nộp trực tiếp cho nhân viên phụ trách lượt thu gom này." : "Nộp trực tiếp cho tổ thu gom phụ trách hộ.";
-    show("Nộp tiền mặt",billHead(b)+
-      `<p class="note info">${where} Tổ sẽ xác nhận sau khi nhận đủ tiền. Hộ có thể xem phiếu thu trong Lịch sử & hóa đơn.</p>`,
-      actions(button("Chọn cách khác","resident-pay",b.id,"secondary")));
+    const message=sent ? "Đã báo nộp lúc "+clock(sent)+". Tổ thu gom sẽ kiểm tra và xác nhận số tiền đã nhận."
+      : where+" Sau khi giao đủ tiền, bấm Xác nhận đã nộp để báo cho tổ thu gom.";
+    show("Nộp tiền mặt",billHead(b)+(sent ? badge("Chờ tổ xác nhận","info") : "")+`<p class="note info">${message}</p>`,
+      sent ? "" : actions(button("Xác nhận đã nộp","resident-cash-report",b.id),button("Chọn cách khác","resident-pay",b.id,"secondary")));
+  },
+  async "resident-cash-report"(id) {
+    if (role!=="resident" || !visibleBill(id)) return;
+    const owner=household;
+    await mutate((d,at)=>{
+      const bill=L.billById(d,id);
+      if (!bill || bill.houseId!==owner || L.paymentOf(d,id)) throw new Error("Phiếu không còn chờ thanh toán.");
+      d.cashReports ??= {};
+      d.cashReports[id] ??= at;
+    },"Đã báo nộp tiền mặt. Chờ tổ thu gom xác nhận.");
+    if (role==="resident" && household===owner) commands["resident-cash"](id);
   },
   "cash-receive"(id) {
     const b=visibleBill(id);
     if (role!=="crew" || !b || L.paymentOf(data,id)) return;
     show("Nhận tiền mặt tại cửa",billHead(b)+
-      `<p class="note">Người thu ${operatorName(operator)}. Xác nhận sau khi đã nhận đủ tiền từ hộ.</p>`,
+      `<p class="note">Người thu ${operatorName(operator)}. ${cashReport(b) ? "Hộ báo đã nộp lúc "+clock(cashReport(b))+". " : ""}Xác nhận sau khi đã nhận đủ tiền từ hộ.</p>`,
       actions(button("Xác nhận đã nhận đủ","confirm-cash",b.id)));
   },
   "confirm-cash"(id) {
@@ -493,7 +573,7 @@ const commands = {
     const audit=p ? detail([["Mã giao dịch",p.id],["Hình thức",labels[p.method]],["Kênh",esc(p.channel)],
       ["Người thu",p.collectorId || p.method==="cash" ? operatorName(p.collectorId) : "Hộ tự trả"],["Đã nhận lúc",clock(p.at)],
       ["Trạng thái hộ","Đã thanh toán"],["Đối soát",badge(...paymentState[rec.state])],["Gạch nợ lúc",rec.at ? clock(rec.at) : "—"],
-      ["Lô bàn giao",rec.batch?.id ?? "—"]]) : '<p class="note">Hộ chưa thanh toán phiếu này.</p>';
+      ["Lô bàn giao",rec.batch?.id ?? "—"]]) : `<p class="note">${cashReport(b) ? "Hộ báo đã nộp tiền mặt lúc "+clock(cashReport(b))+". Chờ tổ xác nhận." : "Hộ chưa thanh toán phiếu này."}</p>`;
     show("Tra soát phiếu phí",billHead(b)+audit,p ? maybeReceipt(p) : "");
   },
   "new-batch"(arg) {
@@ -566,14 +646,10 @@ const forms = {
     const period=fields.get("issue-period");
     await mutate(d=>L.issuePeriod(d,period,fields.get("issue-due"),Number(fields.get("issue-fee"))),
       count=>"Đã lập "+count+" phiếu phí kỳ "+periodText(period)+".");
-    ledgerQuery={period,method:"all",search:""};
+    reviewCriteria.set("office-ledger",{period});
     render();
   },
-  "filter-ledger"(form,fields) {
-    if (role!=="office") return;
-    ledgerQuery={period:fields.get("ledger-period"),method:fields.get("ledger-method"),search:fields.get("ledger-search")};
-    render();
-  },
+  "review-filter":applyReview,
   "post-deposit"(form,fields) {
     if (role!=="office") return;
     const {collector,batch,payments}=form.dataset;
@@ -642,7 +718,11 @@ document.addEventListener("change",event=>{
   if (id==="role" && Object.hasOwn(sections,value)) move(value);
   if (id==="household" && L.home(data,value)) {household=value;render();}
   if (id==="operator" && L.collector(value)) {operator=value;render();}
-  if (id==="crew-period" && periods().includes(value)) {crewPeriod=value;render();}
+  const form=event.target.form;
+  if (event.target.tagName==="SELECT" && form?.dataset.form==="review-filter") {
+    applyReview(form,new FormData(form));
+    document.getElementById(id)?.focus({preventScroll:true});
+  }
 });
 window.addEventListener("storage",event=>{
   if (event.key!==storage) return;
