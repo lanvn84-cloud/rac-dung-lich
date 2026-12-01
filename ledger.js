@@ -24,6 +24,7 @@
   const home = (data,id) => data.households.find(item => item.id === id);
   const point = id => points.find(item => item.id === id);
   const allows = (data,collectorId,houseId) => Boolean(collector(collectorId)?.points.includes(home(data,houseId)?.point));
+  const canCollectBill = (data,operator,bill) => bill.servicePoint ? Boolean(collector(operator)?.points.includes(bill.servicePoint)) : allows(data,operator,bill.houseId);
   const billRef = (houseId, period) => "PT-" + period.slice(2).replace("-","") + "-" + houseId.slice(3);
   const billFor = (houseId, period, due=period+"-10", fee=45000, household=sampleHomes.find(h=>h.id===houseId)) => ({
     id:billRef(houseId, period), houseId, period,
@@ -92,7 +93,7 @@
 
   function issuePeriod(data,period,due,fee) {
     validateCycle(period,due,fee);
-    if (data.bills.some(bill=>bill.period===period)) throw new Error("Kỳ này đã lập phiếu phí.");
+    if (data.bills.some(bill=>bill.period===period && !bill.specialId)) throw new Error("Kỳ này đã lập phiếu phí.");
     const bills=data.households.map(h=>billFor(h.id,period,due,h.fee ?? fee,h));
     data.bills.unshift(...bills);
     return bills.length;
@@ -154,7 +155,7 @@
     const bill = billById(data,billId);
     if (!bill || !["qr","wallet","cash"].includes(method)) throw new Error("Phiếu thu không hợp lệ.");
     if (paymentOf(data,billId)) throw new Error("Phiếu này đã được thanh toán.");
-    if ((method==="cash" || operator) && !allows(data,operator,bill.houseId)) {
+    if ((method==="cash" || operator) && !canCollectBill(data,operator,bill)) {
       throw new Error("Nhân viên chỉ thu phí cho các hộ trong tuyến được giao.");
     }
     const payment = {
@@ -245,7 +246,7 @@
 
   globalThis.Ledger = {
     collectors, points, activePeriod, visitDay, feedbackTopics, incidentTypes,
-    collector, home, point, allows, billRef, amountOf, seed, hydrate, migrate, billById, paymentOf,
+    collector, home, point, allows, canCollectBill, billRef, amountOf, seed, hydrate, migrate, billById, paymentOf,
     batchOf, batchOfId, paymentById, deposited, cashLoose, totalPayments,
     issuePeriod, issueForHouse, updateHouse, updateBillFee, hasReminder, sendReminder,
     recordPayment, receiveCash, reconciliation, cashSummary,

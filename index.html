@@ -6,11 +6,13 @@
   <meta name="theme-color" content="#f3f7f1">
   <meta name="description" content="Lịch thu gom, phiếu phí theo kỳ, thanh toán QR và đối soát tiền mặt tại khu phố.">
   <title>Rác Đúng Lịch · Khu phố Nắng Mới</title>
-  <link rel="stylesheet" href="styles.css">
-  <script defer src="ledger.js?v=admin-1"></script>
+  <link rel="stylesheet" href="styles.css?v=special-1">
+  <script defer src="ledger.js?v=special-1"></script>
+  <script defer src="services.js?v=special-1"></script>
   <script defer src="qr.js"></script>
-  <script defer src="app.js?v=admin-1"></script>
+  <script defer src="app.js?v=special-1"></script>
   <script defer src="admin.js?v=admin-1"></script>
+  <script defer src="special.js?v=special-1"></script>
 </head>
 <body>
   <header class="top">
@@ -28,7 +30,7 @@
   <div class="frame">
     <div class="workspace" id="workspace"></div>
     <main id="view"></main>
-    <footer class="footer"><span>Demo công khai · Chỉ nhập dữ liệu mẫu · Thanh toán và hóa đơn mô phỏng</span><button class="text-button" data-op="reset">Đặt lại dữ liệu</button></footer>
+    <footer class="footer"><span>Demo công khai · Chỉ nhập dữ liệu mẫu · Thanh toán và hóa đơn mô phỏng</span><div class="pair"><button class="text-button" data-op="rollout">Dành cho phường &amp; đơn vị thu gom</button><button class="text-button" data-op="reset">Đặt lại dữ liệu</button></div></footer>
   </div>
   <dialog id="sheet" aria-labelledby="sheet-title"></dialog>
   <div class="toast" id="notice" role="status" aria-live="polite"></div>

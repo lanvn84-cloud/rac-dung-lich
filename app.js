@@ -1,11 +1,13 @@
 "use strict";
 const L = globalThis.Ledger;
+const S = globalThis.ServiceRequests;
 const screen = document.querySelector("#view");
 const workspace = document.querySelector("#workspace");
 const rolePicker = document.querySelector("#role");
 const sheet = document.querySelector("#sheet");
 const notice = document.querySelector("#notice");
 const storage = "rac-dung-lich-demo-v2";
+const billName = b => b.specialId ? "Thu gom cồng kềnh" : "Phí rác kỳ "+periodText(b.period);
 const periods = () => Array.from(new Set(data.bills.map(bill=>bill.period))).sort().reverse();
 const sections = {
   resident:{home:"Tổng quan",schedule:"Lịch thu gom",history:"Lịch sử & hóa đơn",feedback:"Phản ánh"},
@@ -74,7 +76,10 @@ function context() {
 }
 function render() {
   rolePicker.value=role;
-  workspace.innerHTML=`<nav class="tabs" aria-label="Nghiệp vụ">${Object.entries(sections[role]).map(([key,label])=>`<button data-op="tab" data-id="${key}"${tab===key ? ' aria-current="page"' : ""}>${label}</button>`).join("")}</nav>${context()}`;
+  const count=S.requests(data).filter(r=>S.pending(r) && (
+    role==="resident" ? r.houseId===household : role==="crew" ? S.canVisit(r,operator) : true
+  )).length;
+  workspace.innerHTML=`<nav class="tabs" aria-label="Nghiệp vụ">${Object.entries(sections[role]).map(([key,label])=>`<button data-op="tab" data-id="${key}"${tab===key ? ' aria-current="page"' : ""}>${label}${key==="special" && count ? `<span class="tab-count" aria-label="${count} yêu cầu đang xử lý">${count}</span>` : ""}</button>`).join("")}</nav>${context()}`;
   screen.innerHTML=views[role][tab]();
 }
 function move(nextRole,nextTab) {
@@ -102,6 +107,14 @@ function residentPayment(bill, includeDetail=false) {
 function openBillBadge(bill) {
   const overdue=overdueDays(bill);
   return overdue ? badge("Quá hạn "+overdue+" ngày","problem") : badge("Chờ thanh toán","warn");
+}
+function routeSpecialLabel(pointId,person,existing) {
+  const samePoint=S.requests(data).filter(r=>r.point===pointId && (!person || S.canVisit(r,person)));
+  const agreed=samePoint.filter(r=>r.state==="scheduled" && (!person || r.appointment.collectorId===person));
+  const awaiting=samePoint.filter(r=>["new","quoted"].includes(r.state)).length;
+  const appointments=agreed.map(r=>day(r.appointment.day)+" "+r.appointment.start+"–"+r.appointment.end).join(", ");
+  const mark=agreed.length ? badge("Hẹn đặc biệt · "+appointments,"info") : awaiting ? badge(awaiting+" yêu cầu đặc biệt đang chờ","warn") : "";
+  return [existing,mark].filter(Boolean).join(" · ");
 }
 function scheduleRows(h) {
   const current=data.route.stops[h.point];
@@ -155,7 +168,7 @@ function residentHistory() {
   return title("Lịch sử thanh toán & hóa đơn",esc(L.home(data,household).name)+" · "+household) +
     `<section class="card"><h2>Các kỳ thu phí</h2>${records.map(b=>{
       const p=L.paymentOf(data,b.id);
-      return row("Kỳ "+periodText(b.period)+" · "+amount(L.amountOf(b)),
+      return row(billName(b)+" · "+amount(L.amountOf(b)),
         b.id+" · "+(p ? labels[p.method]+" · "+clock(p.at) : "Hạn "+day(b.due)),
         `<div class="pair">${p ? badge("Đã trả")+maybeReceipt(p) : openBillBadge(b)+residentPayment(b)}</div>`);
     }).join("")}</section>`;
@@ -175,7 +188,7 @@ function crewToday() {
     group([stat("Điểm đã thu",complete+"/"+c.points.length),stat("Phản ánh cần xử lý",assigned.length)])+
     `<div class="grid section"><section class="card"><h2>Điểm thu gom được giao</h2>${c.points.map(id=>{
       const p=L.point(id),state=data.route.stops[id];
-      return row(p.name+" · "+p.address,data.route.incidents[id] ? esc(data.route.incidents[id]) : "",
+      return row(p.name+" · "+p.address,routeSpecialLabel(id,operator,data.route.incidents[id] ? esc(data.route.incidents[id]) : ""),
         `<div class="pair">${badge(...stopState[state])}
           ${state!=="done" ? button("Xác nhận đã thu","collect-stop",id,"compact") : ""}
           ${state==="waiting" ? button("Báo sự cố","incident",id,"secondary compact") : ""}</div>`);
@@ -185,22 +198,22 @@ function crewToday() {
 }
 function crewCollect() {
   const c=L.collector(operator);
-  const bills=data.bills.filter(b=>b.period===crewPeriod && L.allows(data,operator,b.houseId));
+  const bills=data.bills.filter(b=>b.period===crewPeriod && L.canCollectBill(data,operator,b));
   return title("Thu phí tại cửa",c.name+" · Tuyến T03")+
     `<section class="card"><div class="card-head"><h2>Phiếu phí trong tuyến</h2>
     <div class="context"><label for="crew-period">Kỳ thu</label>${select("crew-period",periods().map(v=>[v,periodText(v)]),crewPeriod)}</div></div>
     ${bills.map(b=>{
       const p=L.paymentOf(data,b.id),h=L.home(data,b.houseId);
-      return row(esc(h.name)+" · "+h.id+" · "+amount(L.amountOf(b)),esc(h.address)+" · "+b.id,
+      return row(esc(h.name)+" · "+h.id+" · "+amount(L.amountOf(b)),esc(h.address)+" · "+b.id+" · "+billName(b),
         p ? `<div class="pair">${badge("Đã thanh toán")}${button("Xem phiếu thu","receipt",p.id,"secondary compact")}</div>`
-          : actions(button("Hiện QR","qr",b.id),button("Nhận tiền mặt","cash-receive",b.id,"secondary")));
+          : actions(button("Thanh toán","crew-pay",b.id)));
     }).join("")}</section>`;
 }
 
 function dispatchRoute() {
   return title("Điều phối tuyến T03",day(L.visitDay)+" · Khu phố Nắng Mới")+
     `<section class="card"><div class="card-head"><h2>${slot(data)}</h2>${button("Đổi khung giờ","change-route","","secondary")}</div>
-    ${L.points.map(p=>row(p.name+" · "+p.address,data.route.incidents[p.id] ? esc(data.route.incidents[p.id]) : "Tổ T03",
+    ${L.points.map(p=>row(p.name+" · "+p.address,routeSpecialLabel(p.id,null,data.route.incidents[p.id] ? esc(data.route.incidents[p.id]) : "Tổ T03"),
       `<div class="pair">${badge(...stopState[data.route.stops[p.id]])}${data.route.stops[p.id]==="issue" ? button("Yêu cầu quay lại","retry-stop",p.id,"secondary compact") : ""}</div>`)).join("")}</section>`;
 }
 function dispatchQueue() {
@@ -216,7 +229,7 @@ function queryBills(criteria) {
     if (criteria.period!=="all" && b.period!==criteria.period) return false;
     const p=L.paymentOf(data,b.id);
     const h=L.home(data,b.houseId);
-    const tags=[b.id,h.id,h.name,p?.id,p?.collectorId,p?.collectorId ? operatorName(p.collectorId) : ""].join(" ").toLocaleLowerCase("vi-VN");
+    const tags=[b.id,b.specialId,billName(b),h.id,h.name,p?.id,p?.collectorId,p?.collectorId ? operatorName(p.collectorId) : ""].join(" ").toLocaleLowerCase("vi-VN");
     const statusMatches=criteria.method==="pastdue" ? !p && overdueDays(b)>0 : (p?.method ?? "unpaid")===criteria.method;
     return (criteria.method==="all" || statusMatches) && tags.includes(query);
   });
@@ -256,7 +269,7 @@ function officeLedger() {
     ${bills.length ? `<div class="table-wrap"><table class="ledger"><thead><tr><th scope="col">Hộ và phiếu</th><th scope="col">Số tiền</th><th scope="col">Hình thức</th><th scope="col">Giờ nhận</th><th scope="col">Người thu</th><th scope="col">Đối soát</th></tr></thead>
     <tbody>${bills.map(b=>{
       const p=L.paymentOf(data,b.id), rec=L.reconciliation(data,p), h=L.home(data,b.houseId);
-      return `<tr><td><strong>${esc(h.name)} · ${h.id}</strong><br><button class="text-button" data-op="audit" data-id="${b.id}">${b.id}</button></td>
+      return `<tr><td><strong>${esc(h.name)} · ${h.id}</strong><br><button class="text-button" data-op="audit" data-id="${b.id}">${b.id}</button>${b.specialId ? '<br><small>Thu gom cồng kềnh</small>' : ""}</td>
         <td><strong>${amount(L.amountOf(b))}</strong></td><td>${p ? labels[p.method] : "Chưa trả"}</td><td>${p ? clock(p.at) : "—"}</td>
         <td>${p ? p.collectorId || p.method==="cash" ? operatorName(p.collectorId) : "Hộ tự trả" : "—"}</td><td>${p ? badge(...paymentState[rec.state]) : openBillBadge(b)}</td></tr>`;
     }).join("")}</tbody></table></div>` : '<p class="empty">Không có phiếu phù hợp với bộ lọc.</p>'}</section>`;
@@ -321,11 +334,14 @@ function toast(message) {
 }
 async function mutate(task,message) {
   const transaction=()=>{
-    let latest;
-    try { latest=loadData(); } catch { latest=data; }
+    let latest, writable=true;
+    try { latest=loadData(); } catch { latest=data; writable=false; }
     const result=task(latest,new Date().toISOString());
+    if (writable) {
+      try {localStorage.setItem(storage,JSON.stringify(latest));}
+      catch (error) {throw new Error(error.name==="QuotaExceededError" ? "Bộ nhớ bản dùng thử đã đầy. Vui lòng thử lại với ảnh nhẹ hơn hoặc bỏ ảnh." : "Trình duyệt chưa lưu được thay đổi.");}
+    }
     data=latest;
-    try { localStorage.setItem(storage,JSON.stringify(data)); } catch {}
     return result;
   };
   const run=()=>globalThis.navigator?.locks ? navigator.locks.request(storage,transaction) : transaction();
@@ -338,7 +354,7 @@ async function mutate(task,message) {
 function visibleBill(id) {
   const b=L.billById(data,id);
   if (!b) return undefined;
-  if (role==="crew" && L.allows(data,operator,b.houseId)) return b;
+  if (role==="crew" && L.canCollectBill(data,operator,b)) return b;
   if (role==="resident" && household===b.houseId) return b;
   if (role==="office") return b;
   return undefined;
@@ -633,7 +649,7 @@ function openScannedQR() {
   const bill=L.billById(data,query.get("pay"));
   if (!bill) return;
   const by=query.get("by");
-  const person=L.allows(data,by,bill.houseId) ? by : null;
+  const person=L.canCollectBill(data,by,bill) ? by : null;
   household=bill.houseId;
   render();
   qrPanel(bill,person,true);
