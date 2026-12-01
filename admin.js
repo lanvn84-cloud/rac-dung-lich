@@ -53,7 +53,7 @@ function residentNotifications() {
       return row("Phí rác kỳ "+periodText(b.period)+" · "+b.id,
         clock(item.at)+" · "+amount(L.amountOf(b))+" · Hạn "+day(b.due),
         `<div class="pair">${p ? badge("Đã thanh toán") : openBillBadge(b)}
-          ${!p ? button("Hiện mã QR","qr",b.id,"compact") : ""}
+          ${!p ? button("Thanh toán","resident-pay",b.id,"compact") : ""}
           ${item.readAt ? "" : button("Đánh dấu đã đọc","read-reminder",item.id,"secondary compact")}</div>`);
     }).join("") : '<p class="empty">Chưa có thông báo nhắc phí.</p>'}</section>`;
 }

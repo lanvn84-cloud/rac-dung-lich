@@ -15,7 +15,7 @@ const sections = {
   dispatch:{routes:"Lịch tuyến",queue:"Phản ánh hộ dân"},
   office:{overview:"Tổng quan",ledger:"Sổ thu & đối soát",handover:"Bàn giao tiền mặt"},
 };
-const labels = {qr:"QR ngân hàng mô phỏng",wallet:"Ví điện tử mô phỏng",cash:"Tiền mặt"};
+const labels = {qr:"QR ngân hàng mô phỏng",wallet:"Ví điện tử (giao dịch cũ)",cash:"Tiền mặt"};
 const formatter = new Intl.NumberFormat("vi-VN");
 const dateFormatter = new Intl.DateTimeFormat("vi-VN",{hour:"2-digit",minute:"2-digit",day:"2-digit",month:"2-digit",year:"numeric",timeZone:"Asia/Ho_Chi_Minh"});
 const amount = value => formatter.format(value)+" đ";
@@ -101,7 +101,7 @@ function maybeReceipt(payment) {
   return actions(button("Phiếu thu","receipt",payment.id,"secondary compact"),button("Hóa đơn mẫu","invoice",payment.id,"secondary compact"));
 }
 function residentPayment(bill, includeDetail=false) {
-  return actions(button("Hiện mã QR","qr",bill.id),button("Thanh toán qua Ví","wallet",bill.id,"secondary"),
+  return actions(button("Thanh toán","resident-pay",bill.id),
     includeDetail ? button("Chi tiết phiếu phí","bill",bill.id,"secondary") : "");
 }
 function openBillBadge(bill) {
@@ -115,6 +115,12 @@ function routeSpecialLabel(pointId,person,existing) {
   const appointments=agreed.map(r=>day(r.appointment.day)+" "+r.appointment.start+"–"+r.appointment.end).join(", ");
   const mark=agreed.length ? badge("Hẹn đặc biệt · "+appointments,"info") : awaiting ? badge(awaiting+" yêu cầu đặc biệt đang chờ","warn") : "";
   return [existing,mark].filter(Boolean).join(" · ");
+}
+function paymentMenu(bill,atDoor) {
+  const cash=atDoor ? button("Tiền mặt","cash-receive",bill.id) : button("Nộp tiền mặt","resident-cash",bill.id);
+  const qr=button(atDoor ? "Quét QR thanh toán" : "Quét QR","qr",bill.id,"secondary");
+  show(atDoor ? "Thanh toán tại cửa" : "Chọn cách thanh toán",billHead(bill)+`<p class="note">${billName(bill)}</p>`,
+    `<div class="actions special-select">${cash}${qr}</div>`);
 }
 function scheduleRows(h) {
   const current=data.route.stops[h.point];
@@ -249,7 +255,7 @@ function officeOverview() {
       stat("Còn phải thu",amount(total-L.totalPayments(paid))),stat("Đã gạch nợ kỳ này",amount(L.totalPayments(cleared)))])+
     `<div class="grid equal section"><section class="card"><h2>Thu theo hình thức · Kỳ hiện tại</h2>
       ${row("QR ngân hàng mô phỏng",qr.length+" phiếu đã gạch nợ",`<strong>${amount(L.totalPayments(qr))}</strong>`)}
-      ${row("Ví điện tử mô phỏng",wallet.length+" phiếu đã gạch nợ",`<strong>${amount(L.totalPayments(wallet))}</strong>`)}
+      ${wallet.length ? row(labels.wallet,wallet.length+" phiếu đã gạch nợ",`<strong>${amount(L.totalPayments(wallet))}</strong>`) : ""}
       ${row("Tiền mặt",cash.length+" phiếu hộ đã trả",`<strong>${amount(L.totalPayments(cash))}</strong>`)}
       ${actions(button("Mở sổ thu","tab","ledger","secondary"))}</section>
       <section class="card"><h2>Tiền mặt còn phải nộp · Toàn bộ kỳ</h2>
@@ -262,7 +268,7 @@ function officeLedger() {
     `<section class="card"><div class="card-head"><h2>Các phiếu phí</h2>${button("Lập kỳ thu","issue-period","","secondary")}</div>
     <form class="filters" data-form="filter-ledger">
       <div><label for="ledger-period">Kỳ thu</label>${select("ledger-period",[["all","Tất cả kỳ"],...periods().map(v=>[v,periodText(v)])],ledgerQuery.period)}</div>
-      <div><label for="ledger-method">Hình thức / trạng thái</label>${select("ledger-method",[["all","Tất cả"],["qr","QR"],["wallet","Ví"],["cash","Tiền mặt"],["unpaid","Chưa trả"],["pastdue","Quá hạn"]],ledgerQuery.method)}</div>
+      <div><label for="ledger-method">Hình thức / trạng thái</label>${select("ledger-method",[["all","Tất cả"],["qr","QR"],["cash","Tiền mặt"],...(data.payments.some(p=>p.method==="wallet") ? [["wallet","Ví (giao dịch cũ)"]] : []),["unpaid","Chưa trả"],["pastdue","Quá hạn"]],ledgerQuery.method)}</div>
       <div class="search"><label for="ledger-search">Tìm phiếu</label><input id="ledger-search" name="ledger-search" maxlength="70" type="search" value="${esc(ledgerQuery.search)}" placeholder="Mã hộ hoặc mã phiếu"></div>
       <button class="btn secondary" type="submit">Lọc</button>
     </form>
@@ -446,16 +452,18 @@ const commands = {
     const p=await mutate((d,at)=>L.recordPayment(d,billId,"qr",person,at),"Đã ghi nhận QR và gạch nợ đúng phiếu.");
     if (role==="resident") showDoc(p.id,false);
   },
-  wallet(id) {
+  "resident-pay"(id) {
     const b=visibleBill(id);
     if (role!=="resident" || !b || L.paymentOf(data,id)) return;
-    show("Thanh toán qua Ví",billHead(b)+'<p class="note info">Ví điện tử mô phỏng · Kiểm tra thông tin phiếu trước khi xác nhận.</p>',
-      actions(button("Mô phỏng Ví thanh toán thành công","confirm-wallet",b.id)));
+    paymentMenu(b,false);
   },
-  async "confirm-wallet"(id) {
-    if (role!=="resident" || !visibleBill(id)) return;
-    const p=await mutate((d,at)=>L.recordPayment(d,id,"wallet",null,at),"Đã ghi nhận tiền Ví và gạch nợ đúng phiếu.");
-    showDoc(p.id,false);
+  "resident-cash"(id) {
+    const b=visibleBill(id);
+    if (role!=="resident" || !b || L.paymentOf(data,id)) return;
+    const where=b.specialId ? "Nộp trực tiếp cho nhân viên phụ trách lượt thu gom này." : "Nộp trực tiếp cho tổ thu gom phụ trách hộ.";
+    show("Nộp tiền mặt",billHead(b)+
+      `<p class="note info">${where} Tổ sẽ xác nhận sau khi nhận đủ tiền. Hộ có thể xem phiếu thu trong Lịch sử & hóa đơn.</p>`,
+      actions(button("Chọn cách khác","resident-pay",b.id,"secondary")));
   },
   "cash-receive"(id) {
     const b=visibleBill(id);

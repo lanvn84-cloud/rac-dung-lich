@@ -32,7 +32,7 @@
     due, items:[{label:"Dịch vụ thu gom rác sinh hoạt", amount:fee}],
   });
   const amountOf = bill => bill.items.reduce((total,item) => total+item.amount,0);
-  const reference = (bill, method) => ({qr:"QR-",cash:"TM-",wallet:"VI-"})[method] + bill.id.slice(3);
+  const reference = (bill, method) => ({qr:"QR-",cash:"TM-"})[method] + bill.id.slice(3);
 
   function seed() {
     const bills = [activePeriod,"2026-11","2026-10"].flatMap(period => sampleHomes.map(h => billFor(h.id, period)));
@@ -153,7 +153,7 @@
 
   function recordPayment(data,billId,method,operator,at) {
     const bill = billById(data,billId);
-    if (!bill || !["qr","wallet","cash"].includes(method)) throw new Error("Phiếu thu không hợp lệ.");
+    if (!bill || !["qr","cash"].includes(method)) throw new Error("Phiếu thu không hợp lệ.");
     if (paymentOf(data,billId)) throw new Error("Phiếu này đã được thanh toán.");
     if ((method==="cash" || operator) && !canCollectBill(data,operator,bill)) {
       throw new Error("Nhân viên chỉ thu phí cho các hộ trong tuyến được giao.");

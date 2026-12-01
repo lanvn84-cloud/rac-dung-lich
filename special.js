@@ -146,8 +146,7 @@ Object.assign(commands,{
   "crew-pay"(id) {
     const b=visibleBill(id);
     if (role!=="crew" || !b || L.paymentOf(data,id)) return;
-    show("Thanh toán tại cửa",billHead(b)+`<p class="note">${billName(b)}</p>`,
-      `<div class="actions special-select">${button("Tiền mặt","cash-receive",b.id)}${button("Quét QR thanh toán","qr",b.id,"secondary")}</div>`);
+    paymentMenu(b,true);
   },
   "special-open":openSpecial,
   "special-new"() {
