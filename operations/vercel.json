@@ -1,0 +1,18 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "npm run build:vercel",
+  "outputDirectory": "public",
+  "cleanUrls": true,
+  "rewrites": [
+    {"source":"/api/:action(health|state|register|login|accept|logout|invite)","destination":"/api/worker?_path=:action"},
+    {"source":"/api/actions/:action","destination":"/api/worker?_path=actions/:action"},
+    {"source":"/api/members/deactivate","destination":"/api/worker?_path=members/deactivate"}
+  ],
+  "headers": [{"source":"/(.*)","headers":[
+    {"key":"Content-Security-Policy","value":"default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'"},
+    {"key":"X-Content-Type-Options","value":"nosniff"},
+    {"key":"Referrer-Policy","value":"no-referrer"},
+    {"key":"X-Frame-Options","value":"DENY"}
+  ]}]
+}

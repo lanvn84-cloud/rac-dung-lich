@@ -1,0 +1,17 @@
+{
+  "name": "rac-dung-lich-operations",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node serve.mjs",
+    "test": "node --test test/*.test.mjs",
+    "build:vercel": "node build-vercel.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "1.0.2"
+  }
+}

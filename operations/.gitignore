@@ -1,0 +1,6 @@
+dist/
+.sites-checkout/
+*.sqlite*
+.env*
+public/
+node_modules/
