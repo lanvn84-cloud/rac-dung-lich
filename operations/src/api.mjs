@@ -47,7 +47,7 @@ const run=(db,q,...p)=>bind(db,q,...p).run();
 async function limit(db,key,cap=20){
   const now=Date.now(),period=15*60*1000;
   const bucket=await sha(key+"|"+Math.floor(now/period));
-  const row=await first(db,"INSERT INTO login_attempts(bucket,attempts,expires_at) VALUES (?,1,?) ON CONFLICT(bucket) DO UPDATE SET attempts=attempts+1 RETURNING attempts",bucket,now+period);
+  const row=await first(db,"INSERT INTO login_attempts(bucket,attempts,expires_at) VALUES (?,1,?) ON CONFLICT(bucket) DO UPDATE SET attempts=login_attempts.attempts+1 RETURNING attempts",bucket,now+period);
   requireThat(row.attempts<=cap,"Thao tác quá nhiều lần. Thử lại sau 15 phút.",429);
 }
 function ip(request){return request.headers.get("cf-connecting-ip")??request.headers.get("x-vercel-forwarded-for")??"local";}
@@ -144,8 +144,9 @@ async function snapshot(db,id){
   ]);
   const company=c.results[0],state=empty(),before=new Map();
   for(const row of r.results){
-    state[row.kind].push(JSON.parse(row.data));
-    before.set(row.kind+"/"+row.id,row.data);
+    const data=JSON.parse(row.data);
+    state[row.kind].push(data);
+    before.set(row.kind+"/"+row.id,JSON.stringify(data));
   }
   return {company,state,before,members:m.results};
 }
