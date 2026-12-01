@@ -6,19 +6,22 @@ const formString=(fields,key)=>String(fields.get(key) ?? "");
 const adminPoints=()=>L.points.map(p=>[p.id,p.name+" · "+p.address]);
 
 
-const adminFeeQuery=()=>reviewQuery("admin-fees",{period:L.activePeriod,point:"all",status:"all"});
+const adminFeeQuery=()=>reviewQuery("admin-fees",{period:L.activePeriod,point:"all",status:"all",method:"all",channel:"all"});
 const adminDebtQuery=()=>reviewQuery("admin-debt",{period:"all",status:"all",reminder:"all"});
+const householdTypeLabel = h => L.householdTypes[h.type] ?? "Chưa phân loại";
 
 function adminHouseholds() {
-  const scope="admin-households", q=reviewQuery(scope,{point:"all",fee:"all"});
+  const scope="admin-households", q=reviewQuery(scope,{point:"all",type:"all",fee:"all"});
   const households=data.households.filter(h=>matchesChoice(h.point,q.point) &&
-    matchesChoice(h.fee==null ? "default" : "custom",q.fee) && matchesHouse(q.search,h,L.point(h.point)?.name));
+    matchesChoice(h.type || "unclassified",q.type) && matchesChoice(h.fee==null ? "default" : "custom",q.fee) &&
+    matchesHouse(q.search,h,L.point(h.point)?.name,householdTypeLabel(h)));
   return title("Hồ sơ hộ dân","Quản trị · Khu phố Nắng Mới")+
     `<section class="card"><div class="card-head"><h2>${data.households.length} hộ trong tuyến T03</h2>${button("Thêm hộ dân","admin-home")}</div>
       ${reviewBar(scope,q,[["point","Điểm thu gom",allChoices(pointChoices())],
+        ["type","Loại hộ/cơ sở",allChoices([...Object.entries(L.householdTypes),["unclassified","Chưa phân loại"]])],
         ["fee","Loại phí",allChoices([["default","Phí mặc định"],["custom","Phí riêng"]])]],data.households.length,households.length,"Mã hộ, tên hộ hoặc địa chỉ")}
       ${households.length ? households.map(h=>row(esc(h.name)+" · "+h.id,
-        esc(h.address)+" · "+L.point(h.point).name+" · "+(h.fee==null ? "Dùng phí mặc định của kỳ" : "Phí riêng "+amount(h.fee)),
+        householdTypeLabel(h)+" · "+esc(h.address)+" · "+L.point(h.point).name+" · "+(h.fee==null ? "Dùng phí mặc định của kỳ" : "Phí riêng "+amount(h.fee)),
         button("Sửa hồ sơ & phí","admin-home",h.id,"secondary"))).join("") : noReviewMatches}</section>`;
 }
 
@@ -29,14 +32,16 @@ function adminFees() {
     const b=L.billById(data,L.billRef(h.id,q.period));
     return {h,b,p:b && L.paymentOf(data,b.id)};
   });
-  const rows=records.filter(({h,b,p})=>matchesChoice(h.point,q.point) && matchesHouse(q.search,h,b?.id) &&
+  const rows=records.filter(({h,b,p})=>matchesChoice(h.point,q.point) && matchesPayment(p,q) &&
+    (b ? matchesBillSearch(q.search,b,p) : matchesHouse(q.search,h)) &&
     (b ? matchesBillStatus(b,p,q.status) : matchesChoice("missing",q.status)));
   return title("Biểu phí & kỳ thu","Phí riêng theo hộ được dùng khi lập kỳ mới. Phiếu chưa thanh toán có thể chỉnh riêng.")+
     `<section class="card"><div class="card-head"><h2>Phiếu phí theo hộ</h2>${button("Lập kỳ thu","issue-period")}</div>
     ${reviewBar(scope,q,[["period","Kỳ thu",months.map(v=>[v,periodText(v)])],["point","Điểm thu gom",allChoices(pointChoices())],
-      ["status","Trạng thái",allChoices([...payerStatuses,["missing","Chưa lập phiếu"]])]],records.length,rows.length,"Mã hộ, tên, địa chỉ hoặc mã phiếu")}
-    ${rows.length ? rows.map(({h,b,p})=>row(esc(h.name)+" · "+h.id,b ? b.id+" · Hạn "+day(b.due) : "Chưa có phiếu cho kỳ này",
-      b ? `<div class="pair"><strong>${amount(L.amountOf(b))}</strong>${p ? badge("Đã thanh toán") : openBillBadge(b)+button("Chỉnh phí phiếu này","admin-fee",b.id,"secondary")}</div>`
+      ["status","Trạng thái",allChoices([...payerStatuses,["missing","Chưa lập phiếu"]])],
+      ["method","Hình thức",allChoices(paymentMethodChoices())],["channel","Kênh thanh toán",allChoices(paymentChannelChoices())]],records.length,rows.length,"Mã hộ, tên, địa chỉ hoặc mã phiếu")}
+    ${rows.length ? rows.map(({h,b,p})=>row(esc(h.name)+" · "+h.id,b ? b.id+" · "+(p ? esc(paymentChannel(p))+" · "+clock(p.at) : "Hạn "+day(b.due)) : "Chưa có phiếu cho kỳ này",
+      b ? `<div class="pair"><strong>${amount(L.amountOf(b))}</strong>${p ? paidMethodBadge(p)+button("Xem phiếu thu","receipt",p.id,"secondary compact") : openBillBadge(b)+button("Chỉnh phí phiếu này","admin-fee",b.id,"secondary")}</div>`
         : button("Lập phiếu cho hộ","admin-issue-house",h.id,"secondary"))).join("") : noReviewMatches}</section>`;
 }
 
@@ -98,7 +103,8 @@ Object.assign(commands,{
       '<p class="note">Nhập dữ liệu mẫu cho bản dùng thử. Phí riêng áp dụng cho các kỳ lập sau.</p>'+
       confirmForm("admin-house",`
         <label for="house-id">Mã hộ</label><input id="house-id" name="house-id" maxlength="9" placeholder="HG-030" value="${h?.id ?? ""}" ${h ? "readonly" : "required"}>
-        <label for="house-name">Tên hộ</label><input id="house-name" name="house-name" maxlength="100" value="${esc(h?.name ?? "")}" required>
+        <label for="house-name">Tên hộ hoặc cơ sở</label><input id="house-name" name="house-name" maxlength="100" value="${esc(h?.name ?? "")}" required>
+        <label for="house-type">Loại hộ/cơ sở</label>${select("house-type",[["",h ? "Chưa phân loại" : "Chọn loại hộ/cơ sở"],...Object.entries(L.householdTypes)],h?.type ?? "",!h)}
         <label for="house-address">Địa chỉ</label><input id="house-address" name="house-address" maxlength="180" value="${esc(h?.address ?? "")}" required>
         <label for="house-point">Điểm thu gom</label>${select("house-point",adminPoints(),h?.point ?? "D02")}
         <label for="house-fee">Mức phí riêng (đ)</label><input id="house-fee" name="house-fee" type="number" min="1" step="1" placeholder="Để trống để dùng phí mặc định" value="${h?.fee ?? ""}">`,
@@ -169,7 +175,7 @@ Object.assign(forms,{
     const values={
       id:form.dataset.id || formString(fields,"house-id"),
       name:formString(fields,"house-name"),address:formString(fields,"house-address"),
-      point:formString(fields,"house-point"),fee:fee ? Number(fee) : null,
+      point:formString(fields,"house-point"),type:formString(fields,"house-type"),fee:fee ? Number(fee) : null,
     };
     return mutate(d=>L.updateHouse(d,values,Boolean(form.dataset.id)),h=>"Đã lưu hộ "+h.id+".");
   },

@@ -10,11 +10,24 @@
     {id:"D02", name:"Điểm 02", address:"Hẻm 28"},
     {id:"D03", name:"Điểm 03", address:"Hẻm 42"},
   ];
+  const householdTypes = {
+    residential:"Nhà ở",
+    lodging:"Nhà trọ / Chung cư",
+    eatery:"Quán ăn / Bếp ăn",
+    restaurant:"Nhà hàng",
+    cafe:"Quán cà phê / Đồ uống",
+    retail:"Cửa hàng / Tạp hóa",
+    market:"Chợ / Siêu thị",
+    office:"Cơ quan / Văn phòng",
+    school:"Trường học",
+    hotel:"Khách sạn / Nhà nghỉ",
+    other:"Cơ sở khác",
+  };
   const sampleHomes = [
-    {id:"HG-028", name:"Hộ An", address:"28/12, Đường Nắng Mới", point:"D02"},
-    {id:"HG-029", name:"Hộ Hạnh", address:"28/16, Đường Nắng Mới", point:"D02"},
-    {id:"HG-016", name:"Hộ Lâm", address:"16/5, Đường Nắng Mới", point:"D01"},
-    {id:"HG-042", name:"Hộ Phương", address:"42/7, Đường Nắng Mới", point:"D03"},
+    {id:"HG-028", name:"Hộ An", address:"28/12, Đường Nắng Mới", point:"D02", type:"residential"},
+    {id:"HG-029", name:"Hộ Hạnh", address:"28/16, Đường Nắng Mới", point:"D02", type:"retail"},
+    {id:"HG-016", name:"Hộ Lâm", address:"16/5, Đường Nắng Mới", point:"D01", type:"eatery"},
+    {id:"HG-042", name:"Hộ Phương", address:"42/7, Đường Nắng Mới", point:"D03", type:"restaurant"},
   ];
   const activePeriod = "2026-12";
   const visitDay = "2026-12-01";
@@ -112,10 +125,13 @@
   function updateHouse(data,values,editing) {
     const record={
       id:values.id.trim().toUpperCase(),name:values.name.trim().slice(0,100),
-      address:values.address.trim().slice(0,180),point:values.point,fee:values.fee,
+      address:values.address.trim().slice(0,180),point:values.point,type:values.type || null,fee:values.fee,
     };
     if (!/^HG-\d{3,6}$/.test(record.id) || !record.name || !record.address || !point(record.point)) {
       throw new Error("Nhập mã hộ theo mẫu HG-030, tên hộ, địa chỉ và điểm thu gom.");
+    }
+    if ((!editing || record.type) && !Object.hasOwn(householdTypes,record.type)) {
+      throw new Error("Chọn loại hộ/cơ sở hợp lệ.");
     }
     if (record.fee!==null) validateFee(record.fee);
     const existing=home(data,record.id);
@@ -245,7 +261,7 @@
   }
 
   globalThis.Ledger = {
-    collectors, points, activePeriod, visitDay, feedbackTopics, incidentTypes,
+    collectors, points, householdTypes, activePeriod, visitDay, feedbackTopics, incidentTypes,
     collector, home, point, allows, canCollectBill, billRef, amountOf, seed, hydrate, migrate, billById, paymentOf,
     batchOf, batchOfId, paymentById, deposited, cashLoose, totalPayments,
     issuePeriod, issueForHouse, updateHouse, updateBillFee, hasReminder, sendReminder,

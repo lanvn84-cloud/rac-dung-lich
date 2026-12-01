@@ -67,6 +67,9 @@ select{appearance:none;padding-inline-end:34px;font-weight:650;width:100%}
 .row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:11px 0;border-bottom:1px solid var(--line)}
 .row:last-child{border-bottom:0;padding-bottom:0}
 .row p{margin-top:4px}
+.shift-fee-point{margin-top:16px}
+.shift-fee-point+.shift-fee-point{border-top:1px solid var(--line);padding-top:14px}
+.shift-fee-point>h3{color:var(--muted)}
 .row>.pair,.row>.actions{justify-content:flex-end;margin:0}
 .row>div:first-child{min-width:0;overflow-wrap:anywhere}
 .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}
