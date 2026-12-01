@@ -16,6 +16,8 @@ Mặc định máy chủ cục bộ lắng nghe ở cổng 3210 và tạo cơ s�
 
 Mở /huong-dan trong ứng dụng. Quản trị bắt đầu từ Thiết lập. Điều phối dùng Tuyến & ca và Tiến độ. Nhân viên mở Ca được giao, Thu phí theo kỳ hoặc Tiền mặt của tôi. Kế toán xác nhận theo sao kê ở Đối soát và chốt tiền ở Bàn giao. Hộ dân liên kết qua lời mời, xem lịch, thanh toán và mở phiếu thu từ lịch sử.
 
+Kế toán dùng Chốt đối soát ở Kỳ phí sau khi hoàn tất xác nhận, xử lý chênh lệch và nhận đủ tiền mặt. Hệ thống lưu số chốt, người thực hiện và thời điểm. Các khoản công nợ vẫn được theo dõi sau khi chốt.
+
 ## Quy tắc ghi sổ
 
 - QR do công ty cấu hình. Mã gồm tài khoản thụ hưởng, số VND còn phải thu và mã tham chiếu của phiếu. Xem trước QR để kiểm tra tài khoản trước khi hướng dẫn hộ.

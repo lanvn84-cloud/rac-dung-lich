@@ -135,6 +135,27 @@ const actions={
     audit(s,u,at,"Phát hành kỳ phí",id,String(s.households.length)+" phiếu");
     return {count:s.households.length,period:id};
   },
+  closeCycle(s,u,x,at){
+    may(u,"office","admin");
+    const cycle=item(s,"cycles",x.id);
+    requireThat(!cycle.closedAt,"Kỳ đã chốt đối soát.",409);
+    const bills=s.bills.filter(b=>b.period===cycle.id),ids=new Set(bills.map(b=>b.id));
+    const active=s.payments.filter(p=>ids.has(p.billId)&&!p.voidAt);
+    const receipts=active.filter(p=>p.method==="cash");
+    const sum=rows=>rows.reduce((n,row)=>n+row.amount,0);
+    requireThat(!s.claims.some(c=>ids.has(c.billId)&&c.state==="pending"),"Kỳ còn phiếu chuyển khoản đang xác nhận.",409);
+    requireThat(!s.bank.some(b=>b.period===cycle.id&&(b.state==="unmatched"||b.excess>0&&!b.refundedAt)),
+      "Kỳ còn giao dịch sao kê cần xử lý.",409);
+    requireThat(receipts.every(p=>cashDeposited(s,p)===p.amount),"Kỳ còn tiền mặt chưa bàn giao đủ.",409);
+    requireThat(!s.payments.some(p=>p.method==="cash"&&ids.has(p.billId)&&p.voidAt&&cashDeposited(s,p)>0&&!p.cashCorrection),
+      "Kỳ còn tiền mặt của phiếu đã đảo cần điều chỉnh.",409);
+    cycle.closedAt=at;
+    cycle.closedBy=u.name;
+    cycle.snapshot={billed:sum(bills),collected:sum(active),balance:sum(bills)-sum(active),
+      cash:sum(receipts),transfer:sum(active.filter(p=>p.method==="transfer"))};
+    audit(s,u,at,"Chốt đối soát kỳ",cycle.id,clean(x.note,240));
+    return cycle;
+  },
   assist(s,u,x,at){
     may(u,"crew");
     const b=item(s,"bills",x.billId);

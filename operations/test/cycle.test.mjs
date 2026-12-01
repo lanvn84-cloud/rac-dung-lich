@@ -99,6 +99,7 @@ test("Kỳ vận hành hai công ty · phân quyền, VietQR, tiền mặt, chê
   assert.match(cash.ref,/^PT-/);
   assert.equal((await b.state()).payments[0].employeeId,crewId);
   await office.action("deposit",{crewId,items:[{id:cash.id,amount:20000}],note:"Thực nhận lần 1"});
+  await office.action("closeCycle",{id:period},409);
   let interim=reports(await admin.state(),{period}).flatMap(g=>g.metrics);
   assert.equal(interim.find(m=>m.id==="held").value,money(35000));
   await office.action("deposit",{crewId,items:[{id:cash.id,amount:35000}],note:"Chốt đủ"});
@@ -127,11 +128,15 @@ test("Kỳ vận hành hai công ty · phân quyền, VietQR, tiền mặt, chê
   const billed=metrics.find(m=>m.id==="billed");
   assert.equal(billed.rows.length,4);
   assert.ok(csv(["Mã","Còn nợ"],billed.rows.map(r=>[r.reference,r.balance])).includes('"45000"'));
+  const closed=await office.action("closeCycle",{id:period,note:"Đã nhận đủ tiền, theo dõi tiếp công nợ hộ D"});
+  assert.deepEqual(closed.snapshot,{billed:215000,collected:170000,balance:45000,cash:55000,transfer:115000});
+  await office.action("closeCycle",{id:period},409);
   await office.action("correct",{id:cash.id,reason:"Đảo thử để kiểm tra nhật ký và công nợ"});
   assert.equal((await b.state()).bills[0].remaining,55000);
   const during=reports(await admin.state(),{period}).flatMap(g=>g.metrics);
   assert.equal(during.find(m=>m.id==="exceptions").value,"1");
   await office.action("adjustCash",{id:cash.id,reason:"Đối chiếu lại phiếu bàn giao gốc"});
+  assert.equal((await admin.state()).cycles[0].snapshot.collected,170000);
   assert.equal((await admin.state()).audit.filter(r=>r.reason.includes("Đảo thử")).length,1);
   const browserLogin=client(env,"Trình duyệt khác");
   await browserLogin.request("/api/login",{slug:company.slug,email:"house-a@example.test",password});

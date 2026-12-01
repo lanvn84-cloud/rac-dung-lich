@@ -157,7 +157,8 @@ function feeView(){
   const rows=state.bills.filter(b=>(!q.period||b.period===q.period)&&(!q.state||billState(b)===q.state)&&matches(q.search,b.name,b.householdId,b.receiptRef));
   return header(crew?"Thu phí theo kỳ":"Kỳ phí và công nợ",crew?"Các phiếu của hộ thuộc ca bạn được giao.":"Phát hành theo kỳ và theo dõi từng phiếu.")+
     '<div class="section">'+(!crew?card("Kỳ đã phát hành",state.cycles.slice().sort((a,b)=>b.id.localeCompare(a.id)).map(c=>row(periodName(c.id),
-      "Hạn "+formattedDate(c.due)+" · Phí mặc định "+money(c.fee))).join("")||empty(),btn("Phát hành kỳ phí","cycle")):"")+
+      "Hạn "+formattedDate(c.due)+" · Phí mặc định "+money(c.fee)+(c.closedAt?" · Chốt bởi "+e(c.closedBy)+" · "+clock(c.closedAt):""),
+      c.closedAt?pair(pill("Đã chốt"),btn("Xem số chốt","cycle-close-report",c.id,"secondary")):btn("Chốt đối soát","close-cycle",c.id,"secondary"))).join("")||empty(),btn("Phát hành kỳ phí","cycle")):"")+
     card("Phiếu phí · "+rows.length,listFilter("filter",ff("search","Tìm hộ hoặc mã phiếu",q.search)+sf("period","Kỳ phí",pick([...new Set(state.bills.map(b=>b.period))].sort().reverse().map(x=>[x,periodName(x)]),"Tất cả kỳ"),q.period)+
     sf("state","Trạng thái",pick(["open","overdue","confirming","self","paid"].map(x=>[x,kindLabel[x]]),"Tất cả trạng thái"),q.state))+
     (rows.slice(0,250).map(b=>billLine(b)).join("")||empty())+(rows.length>250?note("Hiển thị 250 dòng đầu. Dùng bộ lọc để thu hẹp. Tải toàn bộ kết quả ở Báo cáo."):""))+"</div>";
@@ -398,6 +399,15 @@ const ops={
   deactivate(id){dialog("Ngừng quyền truy cập",form("deactivate",area("reason","Lý do"),"Ngừng quyền",id));},
   cycle(){dialog("Phát hành kỳ phí",form("cycle",inp("period","Tháng thu phí","month",month())+
     inp("due","Hạn nộp","date",month()+"-10")+inp("fee","Phí mặc định mỗi hộ (đ)","number","","required min='1' step='1'"),"Phát hành cho "+state.households.length+" hộ"));},
+  "close-cycle"(id){dialog("Chốt đối soát kỳ "+periodName(id),
+    note("Chốt sau khi đã bàn giao tiền mặt và xử lý giao dịch chờ. Công nợ chưa nộp vẫn theo dõi ở sổ phí." )+
+    form("closeCycle",inp("note","Ghi chú chốt kỳ","text","","maxlength='240'"),"Xác nhận chốt đối soát",id));},
+  "cycle-close-report"(id){
+    const c=find("cycles",id),s=c.snapshot;
+    dialog("Số liệu khi chốt kỳ "+periodName(id),details([["Phải thu",money(s.billed)],["Đã thu",money(s.collected)],
+      ["Còn phải thu",money(s.balance)],["Tiền mặt đã bàn giao",money(s.cash)],["Chuyển khoản đã xác nhận",money(s.transfer)],
+      ["Thời điểm chốt",clock(c.closedAt)],["Người thực hiện",e(c.closedBy)]]));
+  },
   pay(id){paymentOptions(find("bills",id));},
   async "pay-qr"(id){
     const b=find("bills",id);
