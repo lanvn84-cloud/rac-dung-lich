@@ -182,8 +182,10 @@ const actions={
     const paidAt=clean(x.paidAt,35);
     requireThat(/^\d{4}-\d{2}-\d{2}T/.test(paidAt)&&Number.isFinite(Date.parse(paidAt))&&Date.parse(paidAt)<=Date.parse(at)+300000,
       "Thời điểm giao dịch ngân hàng không hợp lệ.");
-    const b=x.billId?item(s,"bills",x.billId):null;
-    const row={id:uid(),bankRef,amount:vnd(x.amount),memo:text(x.memo,"Nội dung sao kê",180),paidAt:new Date(paidAt).toISOString(),
+    const memo=text(x.memo,"Nội dung sao kê",180);
+    const references=s.bills.filter(b=>memo.toUpperCase().includes(b.receiptRef));
+    const b=x.billId?item(s,"bills",x.billId):references.length===1?references[0]:null;
+    const row={id:uid(),bankRef,amount:vnd(x.amount),memo,paidAt:new Date(paidAt).toISOString(),
       billId:b?.id??null,areaId:b?.areaId??null,routeId:b?.routeId??null,period:b?.period??null,employeeId:null,state:"unmatched",applied:0,excess:0,at,actor:u.name};
     s.bank.push(row);
     audit(s,u,at,"Ghi giao dịch sao kê",row.id);

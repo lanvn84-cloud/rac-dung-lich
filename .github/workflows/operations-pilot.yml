@@ -1,0 +1,25 @@
+name: Verify Rác Đúng Lịch
+on:
+  workflow_dispatch:
+    inputs:
+      pilot_url:
+        description: Verified HTTPS deployment origin
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  operating-cycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    defaults:
+      run:
+        working-directory: operations
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm test
+        env:
+          RDL_TEST_URL: ${{ inputs.pilot_url }}

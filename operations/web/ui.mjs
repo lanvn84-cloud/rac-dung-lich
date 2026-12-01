@@ -141,10 +141,10 @@ function progressView(){
 }
 function billButtons(b){
   const p=billPays(b);
+  if(access("admin","office"))return btn("Chi tiết phiếu","bill-office",b.id,"secondary");
   if(balance(b)===0)return btn("Xem phiếu thu","receipts",b.id,"secondary");
   const history=p.length?btn("Xem phiếu thu","receipts",b.id,"secondary"):"";
-  return pair(history,access("admin","office")?btn("Chi tiết phiếu","bill-office",b.id,"secondary"):
-    billState(b)==="confirming"?"":btn("Thanh toán","pay",b.id));
+  return pair(history,billState(b)==="confirming"?"":btn("Thanh toán","pay",b.id));
 }
 function billLine(b,showName=true){
   const p=billPays(b).at(-1),description=[periodName(b.period),b.receiptRef,"Hạn "+formattedDate(b.due),

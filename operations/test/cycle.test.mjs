@@ -7,14 +7,18 @@ import {money,reports,csv} from "../web/reports.mjs";
 import {crc16,vietqr} from "../web/vietqr.mjs";
 import {localDay} from "../src/domain.mjs";
 globalThis.crypto??=webcrypto;
-const origin="https://rdl.test";
-const password="Test-RDL-2026-only!";
+const remoteURL=process.env.RDL_TEST_URL ? new URL(process.env.RDL_TEST_URL) : null;
+if(remoteURL && (remoteURL.protocol!=="https:"||remoteURL.username||remoteURL.password))throw Error("RDL_TEST_URL must be an HTTPS origin.");
+const origin=remoteURL?.origin??"https://rdl.test";
+const password="Test-RDL-"+crypto.randomUUID();
+const suffix=crypto.randomUUID().slice(0,10);
+const transport=(request,env)=>remoteURL?fetch(request):api(request,env);
 function client(env,label){
   let cookie;
   const request=async(path,data,expected=200)=>{
     const headers=new Headers(cookie?{cookie}:{});
     if(data!==undefined){headers.set("origin",origin);headers.set("content-type","application/json");}
-    const response=await api(new Request(origin+path,{method:data===undefined?"GET":"POST",headers,
+    const response=await transport(new Request(origin+path,{method:data===undefined?"GET":"POST",headers,
       ...(data===undefined?{}:{body:JSON.stringify(data)})}),env);
     const raw=response.headers.get("set-cookie");
     if(raw)cookie=raw.split(";")[0];
@@ -26,15 +30,16 @@ function client(env,label){
 }
 
 test("Kỳ vận hành hai công ty · phân quyền, VietQR, tiền mặt, chênh lệch, báo cáo và cạnh tranh",async t=>{
-  const db=sqlite(":memory:");t.after(()=>db.close());
+  const db=remoteURL?null:sqlite(":memory:");
+  if(db)t.after(()=>db.close());
   const env={DB:db}, admin=client(env,"Admin"), dispatch=client(env,"Điều phối"), crew=client(env,"Tổ thu"), office=client(env,"Kế toán");
   const a=client(env,"Hộ A"),b=client(env,"Hộ B"),c=client(env,"Hộ C"),other=client(env,"Công ty B");
   const unauth=client(env,"Ẩn danh");
   assert.equal((await unauth.request("/api/health")).ok,true);
   await unauth.request("/api/state",undefined,401);
-  const company={slug:"ky-van-hanh",company:"Công ty mẫu Nắng Mới",name:"Quản trị Mẫu",email:"admin@example.test",password};
+  const company={slug:"ky-van-hanh-"+suffix,company:"[Kiểm thử] Công ty mẫu Nắng Mới",name:"Quản trị Mẫu",email:"admin@example.test",password,setupCode:process.env.RDL_TEST_SETUP_CODE};
   await admin.request("/api/register",company);
-  await other.request("/api/register",{...company,slug:"cong-ty-doc-lap",company:"Tổ chức độc lập"});
+  await other.request("/api/register",{...company,slug:"cong-ty-doc-lap-"+suffix,company:"[Kiểm thử] Tổ chức độc lập"});
   const cfg={bank:"Ngân hàng kiểm thử",bin:"970403",account:"00000000000",holder:"TAI KHOAN MAU"};
   await admin.action("setup",cfg);
   const qr=vietqr(cfg,45000,"RDLMAU01");
@@ -133,7 +138,7 @@ test("Kỳ vận hành hai công ty · phân quyền, VietQR, tiền mặt, chê
   assert.equal((await browserLogin.state()).payments[0].billId,aa.id);
   await admin.request("/api/members/deactivate",{id:(await a.state()).me.id,reason:"Kết thúc kiểm tra"});
   await browserLogin.request("/api/state",undefined,401);
-  const wrongOrigin=await api(new Request(origin+"/api/logout",{method:"POST",headers:{origin:"https://another.test","content-type":"application/json"},body:"{}"}),env);
+  const wrongOrigin=await transport(new Request(origin+"/api/logout",{method:"POST",headers:{origin:"https://another.test","content-type":"application/json"},body:"{}"}),env);
   assert.equal(wrongOrigin.status,403);
 });
 
