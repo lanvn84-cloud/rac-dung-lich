@@ -1,0 +1,627 @@
+"use strict";
+const L = globalThis.Ledger;
+const screen = document.querySelector("#view");
+const workspace = document.querySelector("#workspace");
+const rolePicker = document.querySelector("#role");
+const sheet = document.querySelector("#sheet");
+const notice = document.querySelector("#notice");
+const storage = "rac-dung-lich-demo-v2";
+const periods = () => Array.from(new Set(data.bills.map(bill=>bill.period))).sort().reverse();
+const sections = {
+  resident:{home:"Tổng quan",schedule:"Lịch thu gom",history:"Lịch sử & hóa đơn",feedback:"Phản ánh"},
+  crew:{today:"Ca hôm nay",collect:"Thu phí theo kỳ",cash:"Tiền mặt của tôi"},
+  dispatch:{routes:"Lịch tuyến",queue:"Phản ánh hộ dân"},
+  office:{overview:"Tổng quan",ledger:"Sổ thu & đối soát",handover:"Bàn giao tiền mặt"},
+};
+const labels = {qr:"QR ngân hàng mô phỏng",wallet:"Ví điện tử mô phỏng",cash:"Tiền mặt"};
+const formatter = new Intl.NumberFormat("vi-VN");
+const dateFormatter = new Intl.DateTimeFormat("vi-VN",{hour:"2-digit",minute:"2-digit",day:"2-digit",month:"2-digit",year:"numeric",timeZone:"Asia/Ho_Chi_Minh"});
+const amount = value => formatter.format(value)+" đ";
+const clock = value => value ? dateFormatter.format(new Date(value)) : "Chưa có mốc giờ";
+const day = value => value.split("-").reverse().join("/");
+const periodText = value => day(value);
+const slot = data => data.route.start+" – "+data.route.end;
+const operatorName = id => L.collector(id)?.name ?? "Chưa xác định người thu";
+const paymentState = {unpaid:["Chưa thanh toán","neutral"],pending:["Chờ bàn giao","warn"],short:["Lô thiếu tiền","problem"],cleared:["Đã gạch nợ",""]};
+const stopState = {waiting:["Chờ thu","neutral"],issue:["Có sự cố","problem"],done:["Đã thu",""]};
+const ticketState = {new:["Chờ phân công","warn"],assigned:["Đã giao tổ","info"],resolved:["Đã xử lý",""]};
+
+function loadData() {
+  const current = JSON.parse(localStorage.getItem(storage));
+  if (current && Array.isArray(current.payments)) return current;
+  const legacy = JSON.parse(localStorage.getItem("rac-dung-lich-demo-v1"));
+  return legacy?.bills ? L.migrate(legacy) : L.seed();
+}
+
+let data;
+try { data=loadData(); } catch { data=L.seed(); }
+let role = "resident";
+let tab = "home";
+let household = "HG-028";
+let operator = "NV-01";
+let crewPeriod = L.activePeriod;
+let ledgerQuery = {period:L.activePeriod, method:"all", search:""};
+let toastTimer;
+let previewAction = null;
+
+function esc(value) {
+  const map = {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"};
+  return String(value).replace(/[&<>"']/g,character=>map[character]);
+}
+function badge(text,tone="") {return `<span class="pill ${tone}">${text}</span>`;}
+function button(text,op,id="",style="") {return `<button type="button" class="btn ${style}" data-op="${op}" data-id="${id}">${text}</button>`;}
+function actions(...values) {return `<div class="actions">${values.join("")}</div>`;}
+function title(name,detail) {return `<div class="intro"><h1>${name}</h1><p>${detail}</p></div>`;}
+function row(name,detail,end="") {return `<div class="row"><div><h3>${name}</h3>${detail ? `<p class="small sub">${detail}</p>` : ""}</div>${end}</div>`;}
+function stat(name,value) {return `<div class="card stat"><span class="small sub">${name}</span><strong>${value}</strong></div>`;}
+function group(values) {return `<div class="stats">${values.join("")}</div>`;}
+function options(elements,selected) {
+  return elements.map(([key,label])=>`<option value="${key}"${key===selected ? " selected" : ""}>${esc(label)}</option>`).join("");
+}
+function select(id,entries,selected) {
+  return `<span class="select-wrap"><select id="${id}" name="${id}">${options(entries,selected)}</select></span>`;
+}
+function detail(pairs) {
+  return `<dl class="detail">${pairs.map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`;
+}
+function context() {
+  if (role==="resident") return `<div class="context"><label for="household">Hộ dân</label>${select("household",L.homes.map(h=>[h.id,h.name+" · "+h.id]),household)}</div>`;
+  if (role==="crew") return `<div class="context"><label for="operator">Nhân viên</label>${select("operator",L.collectors.map(c=>[c.id,c.name]),operator)}</div>`;
+  return "";
+}
+function render() {
+  rolePicker.value=role;
+  workspace.innerHTML=`<nav class="tabs" aria-label="Nghiệp vụ">${Object.entries(sections[role]).map(([key,label])=>`<button data-op="tab" data-id="${key}"${tab===key ? ' aria-current="page"' : ""}>${label}</button>`).join("")}</nav>${context()}`;
+  screen.innerHTML=views[role][tab]();
+}
+function move(nextRole,nextTab) {
+  role=nextRole;
+  tab=nextTab ?? Object.keys(sections[role])[0];
+  sheet.close();
+  render();
+  window.scrollTo(0,0);
+}
+function go(name) {move(role,name);}
+function billHead(bill) {
+  const h=L.home(bill.houseId);
+  return detail([["Phiếu phí",bill.id],["Hộ",h.name+" · "+h.id],["Kỳ thu",periodText(bill.period)],["Số tiền",amount(L.amountOf(bill))]]);
+}
+function billLines(bill) {
+  return bill.items.map(item=>row(item.label,"",`<strong>${amount(item.amount)}</strong>`)).join("");
+}
+function maybeReceipt(payment) {
+  return actions(button("Phiếu thu","receipt",payment.id,"secondary compact"),button("Hóa đơn mẫu","invoice",payment.id,"secondary compact"));
+}
+function residentPayment(bill, includeDetail=false) {
+  return actions(button("Hiện mã QR","qr",bill.id),button("Thanh toán qua Ví","wallet",bill.id,"secondary"),
+    includeDetail ? button("Chi tiết phiếu phí","bill",bill.id,"secondary") : "");
+}
+function scheduleRows(h) {
+  const current=data.route.stops[h.point];
+  return row("Thứ Ba, 01/12/2026",slot(data),badge(...stopState[current]))+
+    row("Thứ Năm, 03/12/2026","18:00 – 19:30")+row("Thứ Bảy, 05/12/2026","18:00 – 19:30");
+}
+function houseTicketRow(ticket,extra="") {
+  return row(ticket.id+" · "+L.feedbackTopics[ticket.topic],
+    [clock(ticket.at),ticket.note ? esc(ticket.note) : "",ticket.assignedTo ? operatorName(ticket.assignedTo) : ""].filter(Boolean).join(" · "),
+    `<div class="pair">${badge(...ticketState[ticket.status])}${extra}</div>`);
+}
+function houseBill() {return L.billById(data,L.billRef(household,L.activePeriod));}
+
+function residentHome() {
+  const h=L.home(household);
+  const location=L.point(h.point);
+  const b=houseBill();
+  const p=L.paymentOf(data,b.id);
+  const done=data.route.stops[h.point]==="done";
+  const next=done ? "Thứ Năm, 03/12" : "Thứ Ba, 01/12";
+  const nextSlot=done ? "18:00 – 19:30" : slot(data);
+  return `<section class="hero">
+    <div class="hero-copy"><p class="eyebrow">${h.name} · ${h.id}</p><h1>Lịch rác khu phố</h1><p>${h.address}</p>
+      ${actions(button("Xem lịch thu gom","tab","schedule"))}</div>
+    <div class="scene" role="img" aria-label="Khu phố xanh với hàng cây, vỉa hè sạch và khu dân cư"></div>
+  </section>
+  <div class="grid equal">
+    <section class="card"><div class="card-head"><h2>Lượt thu gom kế tiếp</h2>${badge(next,"info")}</div>
+      <p class="number">${nextSlot}</p><p class="sub">${location.name} · ${location.address}</p>
+      ${data.route.changedAt && !done ? '<p class="note info">Điều phối đã cập nhật khung giờ cho lượt này.</p>' : ""}</section>
+    <section class="card"><div class="card-head"><h2>Phí rác kỳ ${periodText(b.period)}</h2>${p ? badge("Hộ đã thanh toán") : badge("Chờ thanh toán","warn")}</div>
+      <p class="number">${amount(L.amountOf(b))}</p><p class="sub">${p ? labels[p.method]+" · "+clock(p.at) : "Hạn thanh toán "+day(b.due)+" · "+b.id}</p>
+      ${p ? maybeReceipt(p) : residentPayment(b,true)}</section>
+  </div>`;
+}
+function residentSchedule() {
+  const h=L.home(household);
+  const location=L.point(h.point);
+  return title("Lịch thu gom",`${h.name} · ${location.name}, ${location.address}`) +
+    `<section class="card"><h2>Các lượt thu trong tuần</h2>${scheduleRows(h)}</section>`;
+}
+function residentHistory() {
+  const records=data.bills.filter(b=>b.houseId===household);
+  return title("Lịch sử thanh toán & hóa đơn",L.home(household).name+" · "+household) +
+    `<section class="card"><h2>Các kỳ thu phí</h2>${records.map(b=>{
+      const p=L.paymentOf(data,b.id);
+      return row("Kỳ "+periodText(b.period)+" · "+amount(L.amountOf(b)),
+        b.id+" · "+(p ? labels[p.method]+" · "+clock(p.at) : "Hạn "+day(b.due)),
+        `<div class="pair">${p ? badge("Đã trả")+maybeReceipt(p) : badge("Chưa trả","warn")+residentPayment(b)}</div>`);
+    }).join("")}</section>`;
+}
+function residentFeedback() {
+  const tickets=data.tickets.filter(t=>t.houseId===household).slice().reverse();
+  return title("Phản ánh thu gom",L.home(household).name+" · "+household)+
+    `<section class="card"><div class="card-head"><h2>Phản ánh của hộ</h2>${button("Gửi phản ánh","report")}</div>
+      ${tickets.length ? tickets.map(t=>houseTicketRow(t)).join("") : '<p class="empty">Bạn chưa gửi phản ánh nào.</p>'}</section>`;
+}
+
+function crewToday() {
+  const c=L.collector(operator);
+  const assigned=data.tickets.filter(t=>t.assignedTo===operator && t.status==="assigned");
+  const complete=c.points.filter(id=>data.route.stops[id]==="done").length;
+  return title("Ca thu gom T03",c.name+" · "+day(L.visitDay)+" · "+slot(data))+
+    group([stat("Điểm đã thu",complete+"/"+c.points.length),stat("Phản ánh cần xử lý",assigned.length)])+
+    `<div class="grid section"><section class="card"><h2>Điểm thu gom được giao</h2>${c.points.map(id=>{
+      const p=L.point(id),state=data.route.stops[id];
+      return row(p.name+" · "+p.address,data.route.incidents[id] ? esc(data.route.incidents[id]) : "",
+        `<div class="pair">${badge(...stopState[state])}
+          ${state!=="done" ? button("Xác nhận đã thu","collect-stop",id,"compact") : ""}
+          ${state==="waiting" ? button("Báo sự cố","incident",id,"secondary compact") : ""}</div>`);
+    }).join("")}</section>
+    <section class="card"><h2>Phản ánh được giao</h2>
+      ${assigned.length ? assigned.map(t=>houseTicketRow(t,button("Đã xử lý","resolve",t.id,"compact"))).join("") : '<p class="empty">Chưa có phản ánh được giao.</p>'}</section></div>`;
+}
+function crewCollect() {
+  const c=L.collector(operator);
+  const bills=data.bills.filter(b=>b.period===crewPeriod && L.allows(operator,b.houseId));
+  return title("Thu phí tại cửa",c.name+" · Tuyến T03")+
+    `<section class="card"><div class="card-head"><h2>Phiếu phí trong tuyến</h2>
+    <div class="context"><label for="crew-period">Kỳ thu</label>${select("crew-period",periods().map(v=>[v,periodText(v)]),crewPeriod)}</div></div>
+    ${bills.map(b=>{
+      const p=L.paymentOf(data,b.id),h=L.home(b.houseId);
+      return row(h.name+" · "+h.id+" · "+amount(L.amountOf(b)),h.address+" · "+b.id,
+        p ? `<div class="pair">${badge("Đã thanh toán")}${button("Xem phiếu thu","receipt",p.id,"secondary compact")}</div>`
+          : actions(button("Hiện QR","qr",b.id),button("Nhận tiền mặt","cash-receive",b.id,"secondary")));
+    }).join("")}</section>`;
+}
+
+function dispatchRoute() {
+  return title("Điều phối tuyến T03",day(L.visitDay)+" · Khu phố Nắng Mới")+
+    `<section class="card"><div class="card-head"><h2>${slot(data)}</h2>${button("Đổi khung giờ","change-route","","secondary")}</div>
+    ${L.points.map(p=>row(p.name+" · "+p.address,data.route.incidents[p.id] ? esc(data.route.incidents[p.id]) : "Tổ T03",
+      `<div class="pair">${badge(...stopState[data.route.stops[p.id]])}${data.route.stops[p.id]==="issue" ? button("Yêu cầu quay lại","retry-stop",p.id,"secondary compact") : ""}</div>`)).join("")}</section>`;
+}
+function dispatchQueue() {
+  return title("Phân công phản ánh",day(L.visitDay)+" · Khu phố Nắng Mới")+
+    `<section class="card"><h2>Phản ánh hộ dân</h2>
+      ${data.tickets.length ? data.tickets.slice().reverse().map(t=>houseTicketRow(t,t.status==="new" ? button("Giao người xử lý","assign",t.id) : "")).join("") : '<p class="empty">Chưa có phản ánh.</p>'}
+    </section>`;
+}
+
+function queryBills(criteria) {
+  const query=criteria.search.trim().toLocaleLowerCase("vi-VN");
+  return data.bills.filter(b=>{
+    if (criteria.period!=="all" && b.period!==criteria.period) return false;
+    const p=L.paymentOf(data,b.id);
+    const h=L.home(b.houseId);
+    const tags=[b.id,h.id,h.name,p?.id,p?.collectorId,p?.collectorId ? operatorName(p.collectorId) : ""].join(" ").toLocaleLowerCase("vi-VN");
+    return (criteria.method==="all" || (p?.method ?? "unpaid")===criteria.method) && tags.includes(query);
+  });
+}
+function officeOverview() {
+  const bills=queryBills({period:L.activePeriod,method:"all",search:""});
+  const paid=bills.map(b=>L.paymentOf(data,b.id)).filter(Boolean);
+  const qr=paid.filter(p=>p.method==="qr");
+  const wallet=paid.filter(p=>p.method==="wallet");
+  const cash=paid.filter(p=>p.method==="cash");
+  const total=bills.reduce((sum,b)=>sum+L.amountOf(b),0);
+  const cleared=paid.filter(p=>L.reconciliation(data,p).state==="cleared");
+  const people=peopleForCash();
+  const unhanded=people.reduce((sum,id)=>sum+L.cashSummary(data,id).remaining,0);
+  return title("Thu phí & đối soát","Kế toán · Tuyến T03 · Kỳ "+periodText(L.activePeriod))+
+    group([stat("Phát sinh kỳ này",amount(total)),stat("Hộ đã trả",amount(L.totalPayments(paid))),
+      stat("Còn phải thu",amount(total-L.totalPayments(paid))),stat("Đã gạch nợ kỳ này",amount(L.totalPayments(cleared)))])+
+    `<div class="grid equal section"><section class="card"><h2>Thu theo hình thức · Kỳ hiện tại</h2>
+      ${row("QR ngân hàng mô phỏng",qr.length+" phiếu đã gạch nợ",`<strong>${amount(L.totalPayments(qr))}</strong>`)}
+      ${row("Ví điện tử mô phỏng",wallet.length+" phiếu đã gạch nợ",`<strong>${amount(L.totalPayments(wallet))}</strong>`)}
+      ${row("Tiền mặt",cash.length+" phiếu hộ đã trả",`<strong>${amount(L.totalPayments(cash))}</strong>`)}
+      ${actions(button("Mở sổ thu","tab","ledger","secondary"))}</section>
+      <section class="card"><h2>Tiền mặt còn phải nộp · Toàn bộ kỳ</h2>
+      <p class="number">${amount(unhanded)}</p><p class="sub">${people.filter(id=>L.cashSummary(data,id).remaining>0).length} người còn phải nộp</p>
+      ${actions(button("Xem theo người thu","tab","handover"))}</section></div>`;
+}
+function officeLedger() {
+  const bills=queryBills(ledgerQuery);
+  return title("Sổ thu & đối soát","Tra theo hộ, mã phiếu phí, giao dịch hoặc người thu")+
+    `<section class="card"><div class="card-head"><h2>Các phiếu phí</h2>${button("Lập kỳ thu","issue-period","","secondary")}</div>
+    <form class="filters" data-form="filter-ledger">
+      <div><label for="ledger-period">Kỳ thu</label>${select("ledger-period",[["all","Tất cả kỳ"],...periods().map(v=>[v,periodText(v)])],ledgerQuery.period)}</div>
+      <div><label for="ledger-method">Hình thức</label>${select("ledger-method",[["all","Tất cả"],["qr","QR"],["wallet","Ví"],["cash","Tiền mặt"],["unpaid","Chưa trả"]],ledgerQuery.method)}</div>
+      <div class="search"><label for="ledger-search">Tìm phiếu</label><input id="ledger-search" name="ledger-search" maxlength="70" type="search" value="${esc(ledgerQuery.search)}" placeholder="Mã hộ hoặc mã phiếu"></div>
+      <button class="btn secondary" type="submit">Lọc</button>
+    </form>
+    ${bills.length ? `<div class="table-wrap"><table class="ledger"><thead><tr><th scope="col">Hộ và phiếu</th><th scope="col">Số tiền</th><th scope="col">Hình thức</th><th scope="col">Giờ nhận</th><th scope="col">Người thu</th><th scope="col">Đối soát</th></tr></thead>
+    <tbody>${bills.map(b=>{
+      const p=L.paymentOf(data,b.id), rec=L.reconciliation(data,p), h=L.home(b.houseId);
+      return `<tr><td><strong>${h.name} · ${h.id}</strong><br><button class="text-button" data-op="audit" data-id="${b.id}">${b.id}</button></td>
+        <td><strong>${amount(L.amountOf(b))}</strong></td><td>${p ? labels[p.method] : "Chưa trả"}</td><td>${p ? clock(p.at) : "—"}</td>
+        <td>${p ? p.collectorId || p.method==="cash" ? operatorName(p.collectorId) : "Hộ tự trả" : "—"}</td><td>${badge(...paymentState[rec.state])}</td></tr>`;
+    }).join("")}</tbody></table></div>` : '<p class="empty">Không có phiếu phù hợp với bộ lọc.</p>'}</section>`;
+}
+function peopleForCash() {
+  return [...L.collectors.map(c=>c.id), ...(data.payments.some(p=>p.method==="cash" && !p.collectorId) ? [null] : [])];
+}
+function cashItems(value) {
+  return value.map(p=>{
+    const b=L.billById(data,p.billId);
+    return row(L.home(b.houseId).name+" · "+b.id,periodText(b.period)+" · "+clock(p.at),
+      `<div class="pair"><strong>${amount(p.amount)}</strong>${badge(...paymentState[L.reconciliation(data,p).state])}</div>`);
+  }).join("");
+}
+function cashCard(id, canSettle) {
+  const summary=L.cashSummary(data,id);
+  const loose=L.cashLoose(data,id);
+  const name=operatorName(id);
+  const notable=summary.batches.slice().reverse();
+  return `<section class="card cash-person"><div><div><h2>${name}</h2><p class="small sub">${id ?? "Dữ liệu từ bản trước"}${id ? " · Tuyến T03" : ""}</p></div>
+      ${summary.remaining ? badge("Cần nộp","warn") : badge("Đã nộp đủ")}</div>
+    <div><span class="small sub">Còn phải nộp</span><p class="number">${amount(summary.remaining)}</p></div>
+    ${detail([["Tổng tiền mặt đã thu",amount(summary.collected)],["Kế toán thực nhận",amount(summary.received)]])}
+    ${loose.length ? `<div class="note">Chưa lập lô · ${loose.length} phiếu · ${amount(L.totalPayments(loose))}</div>
+      ${canSettle ? actions(button("Nhận tiền & lập lô","new-batch",id ?? "legacy")) : ""}` : ""}
+    ${notable.map(batch=>{
+      const owed=batch.expected-L.deposited(batch);
+      return row(batch.id+" · "+(owed ? "Còn thiếu "+amount(owed) : "Đã chốt"),batch.paymentIds.length+" phiếu · Đã nhận "+amount(L.deposited(batch)),
+        `<div class="pair">${button("Xem lô","inspect-batch",batch.id,"secondary compact")}
+          ${owed && canSettle ? button("Nhận bổ sung","complete-batch",batch.id,"compact") : ""}</div>`);
+    }).join("")}</section>`;
+}
+function officeHandover() {
+  return title("Bàn giao tiền mặt","Theo từng người thu · Số còn phải nộp tính trên mọi kỳ")+
+    `<div class="grid equal">${peopleForCash().map(id=>cashCard(id,true)).join("")}</div>`;
+}
+function crewCash() {
+  const summary=L.cashSummary(data,operator);
+  return title("Tiền mặt của tôi",operatorName(operator)+" · Tuyến T03")+
+    `<div class="grid">${cashCard(operator,false)}<section class="card"><h2>Phiếu đã thu tiền mặt</h2>
+      ${summary.payments.length ? cashItems(summary.payments.slice().reverse()) : '<p class="empty">Chưa có phiếu tiền mặt.</p>'}</section></div>`;
+}
+const views = {
+  resident:{home:residentHome,schedule:residentSchedule,history:residentHistory,feedback:residentFeedback},
+  crew:{today:crewToday,collect:crewCollect,cash:crewCash},
+  dispatch:{routes:dispatchRoute,queue:dispatchQueue},
+  office:{overview:officeOverview,ledger:officeLedger,handover:officeHandover},
+};
+
+function show(name,body,buttons="") {
+  sheet.innerHTML=`<div class="card-head"><h2 id="sheet-title">${name}</h2><button aria-label="Đóng" type="button" class="close" data-op="close">×</button></div>${body}${buttons}`;
+  if (!sheet.open) sheet.showModal();
+}
+function confirmForm(name,body,label,ids={}) {
+  const attrs=Object.entries(ids).map(([key,value])=>`data-${key}="${esc(value)}"`).join(" ");
+  return `<form data-form="${name}" ${attrs}>${body}<p class="form-error" data-error role="alert"></p><div class="actions"><button class="btn" type="submit">${label}</button></div></form>`;
+}
+function toast(message) {
+  clearTimeout(toastTimer);
+  notice.textContent=message;
+  toastTimer=setTimeout(()=>{notice.textContent="";},3300);
+}
+async function mutate(task,message) {
+  const transaction=()=>{
+    let latest;
+    try { latest=loadData(); } catch { latest=data; }
+    const result=task(latest,new Date().toISOString());
+    data=latest;
+    try { localStorage.setItem(storage,JSON.stringify(data)); } catch {}
+    return result;
+  };
+  const run=()=>globalThis.navigator?.locks ? navigator.locks.request(storage,transaction) : transaction();
+  const result=await run();
+  sheet.close();
+  render();
+  toast(typeof message==="function" ? message(result) : message);
+  return result;
+}
+function visibleBill(id) {
+  const b=L.billById(data,id);
+  if (!b) return undefined;
+  if (role==="crew" && L.allows(operator,b.houseId)) return b;
+  if (role==="resident" && household===b.houseId) return b;
+  if (role==="office") return b;
+  return undefined;
+}
+function showDoc(paymentId, invoice) {
+  const p=L.paymentById(data,paymentId);
+  const b=p && visibleBill(p.billId);
+  if (!b) return;
+  const heading=invoice ? "Hóa đơn minh họa" : "Phiếu thu";
+  const documentId=invoice ? "HD-"+b.id.slice(3) : p.id;
+  show(heading,`<article class="receipt"><p class="small sub">Khu phố Nắng Mới · Đơn vị minh họa</p><h2>${heading} ${documentId}</h2>
+    <p class="number">${amount(p.amount)}</p>
+    ${billHead(b)}${billLines(b)}
+    ${detail([["Đã nhận lúc",clock(p.at)],["Hình thức",labels[p.method]],["Mã giao dịch",p.id],["Trạng thái hộ","Đã thanh toán"]])}
+    <p class="note">Chứng từ dùng thử · Dữ liệu mô phỏng.</p></article>`,
+    actions(button("In / lưu PDF","print","","secondary")));
+}
+function drawQR(canvas,payload) {
+  const grid=globalThis.qrGrid(payload);
+  const quiet=4, size=6, width=(grid.length+quiet*2)*size;
+  canvas.width=width;canvas.height=width;
+  const c=canvas.getContext("2d");
+  c.fillStyle="#fff";c.fillRect(0,0,width,width);
+  c.fillStyle="#111";
+  grid.forEach((row,y)=>row.forEach((black,x)=>{if (black) c.fillRect((x+quiet)*size,(y+quiet)*size,size,size);}));
+}
+function qrPayload(bill, person) {
+  if (location.protocol==="https:") {
+    const link=new URL(location.origin+location.pathname);
+    link.searchParams.set("pay",bill.id);
+    if (person) link.searchParams.set("by",person);
+    return link.href;
+  }
+  return ["RDL-DEMO",bill.id,L.amountOf(bill),"VND",person ?? "TU-TRA"].join("|");
+}
+function qrPanel(bill,person,landed=false) {
+  const paid=L.paymentOf(data,bill.id);
+  if (paid) {showDoc(paid.id,false);return;}
+  previewAction={billId:bill.id,person};
+  sheet.dataset.preview="qr";
+  show(landed ? "Xác nhận khoản QR mô phỏng" : "Quét mã QR theo phiếu phí",`
+    ${billHead(bill)}
+    ${landed ? "" : `<div class="qr-frame"><canvas id="pay-qr" aria-label="QR mô phỏng cho phiếu ${bill.id}" role="img"></canvas>
+      <p class="small sub">Nội dung đối chiếu ${bill.id}</p></div>`}
+    <p class="note info">QR mô phỏng · ${person ? "Hiện mã tại cửa bởi "+operatorName(person) : "Hộ tự thanh toán"}.</p>
+    <p class="note">${location.protocol==="https:" ? "Quét mã bằng camera để mở trang thanh toán mẫu. Dữ liệu dùng thử lưu theo trình duyệt." : "Quét bằng camera để đọc mã tham chiếu mẫu. Bấm xác nhận để thử luồng gạch nợ."}</p>`,
+    actions(button("Xác nhận giao dịch QR mô phỏng","confirm-qr")));
+  const canvas=sheet.querySelector("#pay-qr");
+  if (canvas) drawQR(canvas,qrPayload(bill,person));
+}
+function batchInfo(batch) {
+  return detail([["Người bàn giao",operatorName(batch.collectorId)],["Mã lô",batch.id],
+    ["Số phải nộp",amount(batch.expected)],["Đã nhận",amount(L.deposited(batch))],["Còn thiếu",amount(batch.expected-L.deposited(batch))]])+
+    batch.deposits.map(record=>row(amount(record.amount)+" · "+record.actor,clock(record.at)+(record.note ? " · "+esc(record.note) : ""))).join("");
+}
+function batchForm(id,payments,batch) {
+  const expected=batch ? batch.expected-L.deposited(batch) : L.totalPayments(payments);
+  if (expected<=0) return;
+  show(batch ? "Nhận tiền bổ sung" : "Nhận tiền & lập lô",detail([
+    ["Người bàn giao",operatorName(id)],["Số cần nhận",amount(expected)],["Số phiếu",payments.length],
+  ])+`<div class="note">${payments.map(p=>p.billId).join(" · ")}</div>`+
+    confirmForm("post-deposit",`<label for="received">Số thực nhận (đ)</label><input type="number" id="received" name="received" min="1" max="${expected}" step="1" required value="${expected}">
+    <label for="deposit-note">Ghi chú</label><textarea id="deposit-note" name="deposit-note" maxlength="200" placeholder="Nhập lý do nếu số thực nhận thấp hơn số phải nộp"></textarea>`,
+    "Xác nhận số thực nhận",{collector:id ?? "legacy",batch:batch?.id ?? "",payments:payments.map(p=>p.id).join(",")}));
+}
+const commands = {
+  tab(id) { if (Object.hasOwn(sections[role],id)) go(id); },
+  close() {sheet.close();},
+  print() {if(sheet.open) window.print();},
+  reset() {show("Đặt lại dữ liệu dùng thử","<p class='note'>Các thao tác trong bản dùng thử trên trình duyệt này sẽ trở về dữ liệu ban đầu.</p>",actions(button("Đặt lại","confirm-reset")));},
+  "confirm-reset"() {
+    data=L.seed();
+    try {localStorage.setItem(storage,JSON.stringify(data));} catch {}
+    sheet.close();render();toast("Đã đặt lại dữ liệu.");
+  },
+  bill(id) {
+    const b=visibleBill(id);
+    if (b) show("Chi tiết phiếu phí",billHead(b)+billLines(b)+detail([["Hạn thanh toán",day(b.due)]]),
+      role==="resident" && !L.paymentOf(data,b.id) ? residentPayment(b) : "");
+  },
+  qr(id) {
+    if (!["resident","crew"].includes(role)) return;
+    const b=visibleBill(id);
+    if (b) qrPanel(b,role==="crew" ? operator : null);
+  },
+  async "confirm-qr"() {
+    if (!previewAction || sheet.dataset.preview!=="qr") return;
+    const {billId,person}=previewAction;
+    const p=await mutate((d,at)=>L.recordPayment(d,billId,"qr",person,at),"Đã ghi nhận QR và gạch nợ đúng phiếu.");
+    if (role==="resident") showDoc(p.id,false);
+  },
+  wallet(id) {
+    const b=visibleBill(id);
+    if (role!=="resident" || !b || L.paymentOf(data,id)) return;
+    show("Thanh toán qua Ví",billHead(b)+'<p class="note info">Ví điện tử mô phỏng · Kiểm tra thông tin phiếu trước khi xác nhận.</p>',
+      actions(button("Mô phỏng Ví thanh toán thành công","confirm-wallet",b.id)));
+  },
+  async "confirm-wallet"(id) {
+    if (role!=="resident" || !visibleBill(id)) return;
+    const p=await mutate((d,at)=>L.recordPayment(d,id,"wallet",null,at),"Đã ghi nhận tiền Ví và gạch nợ đúng phiếu.");
+    showDoc(p.id,false);
+  },
+  "cash-receive"(id) {
+    const b=visibleBill(id);
+    if (role!=="crew" || !b || L.paymentOf(data,id)) return;
+    show("Nhận tiền mặt tại cửa",billHead(b)+
+      `<p class="note">Người thu ${operatorName(operator)}. Xác nhận sau khi đã nhận đủ tiền từ hộ.</p>`,
+      actions(button("Xác nhận đã nhận đủ","confirm-cash",b.id)));
+  },
+  "confirm-cash"(id) {
+    if (role!=="crew" || !visibleBill(id)) return;
+    return mutate((d,at)=>L.recordPayment(d,id,"cash",operator,at),"Hộ đã trả. Tiền mặt vào sổ bàn giao của người thu.");
+  },
+  receipt(id) {showDoc(id,false);},
+  invoice(id) {showDoc(id,true);},
+  "issue-period"() {
+    if (role!=="office") return;
+    show("Lập phiếu phí theo kỳ",`<p class="note">Tạo một phiếu mới cho mỗi hộ trong tuyến T03.</p>`+confirmForm("issue",
+      `<label for="issue-period">Tháng thu</label><input id="issue-period" name="issue-period" type="month" placeholder="YYYY-MM" required>
+      <label for="issue-due">Hạn đóng</label><input id="issue-due" name="issue-due" type="date" required>
+      <label for="issue-fee">Mức thu mỗi hộ (đ)</label><input id="issue-fee" name="issue-fee" type="number" min="1" step="1" value="45000" required>`,"Tạo phiếu phí"));
+  },
+  audit(id) {
+    if (role!=="office") return;
+    const b=visibleBill(id);
+    if (!b) return;
+    const p=L.paymentOf(data,id), rec=L.reconciliation(data,p);
+    const audit=p ? detail([["Mã giao dịch",p.id],["Hình thức",labels[p.method]],["Kênh",esc(p.channel)],
+      ["Người thu",p.collectorId || p.method==="cash" ? operatorName(p.collectorId) : "Hộ tự trả"],["Đã nhận lúc",clock(p.at)],
+      ["Trạng thái hộ","Đã thanh toán"],["Đối soát",badge(...paymentState[rec.state])],["Gạch nợ lúc",rec.at ? clock(rec.at) : "—"],
+      ["Lô bàn giao",rec.batch?.id ?? "—"]]) : '<p class="note">Hộ chưa thanh toán phiếu này.</p>';
+    show("Tra soát phiếu phí",billHead(b)+audit,p ? maybeReceipt(p) : "");
+  },
+  "new-batch"(arg) {
+    if (role!=="office") return;
+    const id=arg==="legacy" ? null : arg;
+    batchForm(id,L.cashLoose(data,id),null);
+  },
+  "complete-batch"(id) {
+    if (role!=="office") return;
+    const batch=L.batchOfId(data,id);
+    if (batch) batchForm(batch.collectorId,batch.paymentIds.map(p=>L.paymentById(data,p)),batch);
+  },
+  "inspect-batch"(id) {
+    const batch=L.batchOfId(data,id);
+    if (batch && (role==="office" || (role==="crew" && batch.collectorId===operator))) {
+      show("Chi tiết lô bàn giao",batchInfo(batch)+cashItems(batch.paymentIds.map(p=>L.paymentById(data,p))));
+    }
+  },
+  report() {
+    if (role!=="resident") return;
+    show("Gửi phản ánh thu gom",confirmForm("report",
+      `<label for="topic">Vấn đề gặp phải</label>${select("topic",L.feedbackTopics.map((name,i)=>[String(i),name]),"0")}
+      <label for="report-note">Ghi chú</label><textarea id="report-note" name="report-note" maxlength="180"></textarea>`,"Gửi điều phối"));
+  },
+  assign(id) {
+    if (role!=="dispatch") return;
+    const ticket=data.tickets.find(t=>t.id===id && t.status==="new");
+    if (!ticket) return;
+    const people=L.collectors.filter(c=>L.allows(c.id,ticket.houseId));
+    show("Giao người xử lý",`<p class="note">${ticket.id} · ${L.home(ticket.houseId).name}</p>`+confirmForm("assign",
+      `<label for="assigned">Nhân viên phụ trách điểm thu</label>${select("assigned",people.map(p=>[p.id,p.name]),people[0]?.id)}`,"Xác nhận phân công",{id}));
+  },
+  resolve(id) {
+    if (role!=="crew") return;
+    return mutate((d,at)=>{
+      const t=d.tickets.find(t=>t.id===id && t.assignedTo===operator && t.status==="assigned");
+      if (!t) throw new Error("Phản ánh đã thay đổi.");
+      t.status="resolved";
+      t.events.push({at,operator,status:"resolved"});
+    },"Đã cập nhật kết quả cho hộ dân.");
+  },
+  "collect-stop"(id) {
+    if (role!=="crew" || !L.collector(operator).points.includes(id)) return;
+    return mutate(d=>{
+      d.route.stops[id]="done";delete d.route.incidents[id];
+    },"Đã xác nhận thu tại "+L.point(id).name+".");
+  },
+  incident(id) {
+    if (role!=="crew" || !L.collector(operator).points.includes(id)) return;
+    show("Báo sự cố tại điểm thu",confirmForm("incident",
+      `<label for="incident-reason">Lý do</label>${select("incident-reason",L.incidentTypes.map((name,i)=>[String(i),name]),"0")}`,"Gửi điều phối",{id}));
+  },
+  "retry-stop"(id) {
+    if (role!=="dispatch") return;
+    return mutate(d=>{
+      if (d.route.stops[id]!=="issue") throw new Error("Điểm thu đã được cập nhật.");
+      d.route.stops[id]="waiting";delete d.route.incidents[id];
+    },"Đã đưa điểm này về danh sách cần thu.");
+  },
+  "change-route"() {
+    if (role!=="dispatch") return;
+    show("Đổi giờ tuyến T03",confirmForm("route",
+      `<div class="grid equal"><div><label for="route-start">Bắt đầu</label><input id="route-start" name="route-start" type="time" value="${data.route.start}" required></div>
+        <div><label for="route-end">Kết thúc</label><input id="route-end" name="route-end" type="time" value="${data.route.end}" required></div></div>`,"Lưu lịch mới"));
+  },
+};
+const forms = {
+  async issue(form,fields) {
+    if (role!=="office") return;
+    const period=fields.get("issue-period");
+    await mutate(d=>L.issuePeriod(d,period,fields.get("issue-due"),Number(fields.get("issue-fee"))),
+      "Đã lập "+L.homes.length+" phiếu phí kỳ "+periodText(period)+".");
+    ledgerQuery={period,method:"all",search:""};
+    render();
+  },
+  "filter-ledger"(form,fields) {
+    if (role!=="office") return;
+    ledgerQuery={period:fields.get("ledger-period"),method:fields.get("ledger-method"),search:fields.get("ledger-search")};
+    render();
+  },
+  "post-deposit"(form,fields) {
+    if (role!=="office") return;
+    const {collector,batch,payments}=form.dataset;
+    const receipt={collectorId:collector==="legacy" ? null : collector,batchId:batch || null,paymentIds:payments.split(","),
+      amount:Number(fields.get("received")),note:String(fields.get("deposit-note")).slice(0,200)};
+    return mutate((d,at)=>L.receiveCash(d,receipt,at),result=>L.deposited(result)===result.expected ? result.id+" đã chốt và gạch nợ." : result.id+" đã ghi nhận thực nhận, còn thiếu tiền.");
+  },
+  report(form,fields) {
+    if (role!=="resident") return;
+    const topic=Number(fields.get("topic"));
+    const note=String(fields.get("report-note")).trim().slice(0,180);
+    if (!L.feedbackTopics[topic]) return;
+    return mutate((d,at)=>{
+      const number=Math.max(0,...d.tickets.map(t=>Number(t.id.split("-").at(-1)) || 0))+1;
+      d.tickets.push({id:"PA-"+String(number).padStart(3,"0"),houseId:household,topic,note,status:"new",assignedTo:null,events:[],at});
+    },"Đã gửi phản ánh cho điều phối.");
+  },
+  assign(form,fields) {
+    if (role!=="dispatch") return;
+    const person=fields.get("assigned");
+    return mutate((d,at)=>{
+      const t=d.tickets.find(t=>t.id===form.dataset.id && t.status==="new");
+      if (!t || !L.allows(person,t.houseId)) throw new Error("Phân công không hợp lệ.");
+      t.status="assigned";t.assignedTo=person;t.events.push({at,operator:person,status:"assigned"});
+    },"Đã giao phản ánh cho "+operatorName(person)+".");
+  },
+  incident(form,fields) {
+    if (role!=="crew") return;
+    const reason=L.incidentTypes[Number(fields.get("incident-reason"))], id=form.dataset.id;
+    return mutate(d=>{
+      if (!reason || !L.collector(operator).points.includes(id) || d.route.stops[id]!=="waiting") throw new Error("Điểm thu đã được cập nhật.");
+      d.route.stops[id]="issue";d.route.incidents[id]=reason;
+    },"Điều phối đã nhận sự cố.");
+  },
+  route(form,fields) {
+    if (role!=="dispatch") return;
+    const start=fields.get("route-start"), end=fields.get("route-end");
+    if (!start || !end || start>=end) throw new Error("Giờ kết thúc phải sau giờ bắt đầu.");
+    return mutate((d,at)=>Object.assign(d.route,{start,end,changedAt:at}),"Đã cập nhật lịch cho hộ dân và tổ thu gom.");
+  },
+};
+
+document.addEventListener("click",async event=>{
+  const control=event.target.closest("button[data-op]");
+  if (!control || !Object.hasOwn(commands,control.dataset.op)) return;
+  control.disabled=true;
+  try {await commands[control.dataset.op](control.dataset.id);}
+  catch (error) {toast(error.message);}
+  finally {control.disabled=false;}
+});
+document.addEventListener("submit",async event=>{
+  const form=event.target;
+  if (!Object.hasOwn(forms,form.dataset.form)) return;
+  event.preventDefault();
+  const submit=form.querySelector('button[type="submit"]');
+  submit.disabled=true;
+  try {await forms[form.dataset.form](form,new FormData(form));}
+  catch (error) {
+    const target=form.querySelector("[data-error]");
+    if (target) target.textContent=error.message; else toast(error.message);
+  }
+  finally {submit.disabled=false;}
+});
+document.addEventListener("change",event=>{
+  const {id,value}=event.target;
+  if (id==="role" && Object.hasOwn(sections,value)) move(value);
+  if (id==="household" && L.home(value)) {household=value;render();}
+  if (id==="operator" && L.collector(value)) {operator=value;render();}
+  if (id==="crew-period" && periods().includes(value)) {crewPeriod=value;render();}
+});
+window.addEventListener("storage",event=>{
+  if (event.key!==storage) return;
+  try {data=loadData();} catch {return;}
+  sheet.close();render();
+});
+sheet.addEventListener("close",()=>{
+  if (!sheet.open) {previewAction=null;delete sheet.dataset.preview;}
+});
+function openScannedQR() {
+  const query=new URLSearchParams(location.search);
+  const bill=L.billById(data,query.get("pay"));
+  if (!bill) return;
+  const by=query.get("by");
+  const person=L.allows(by,bill.houseId) ? by : null;
+  household=bill.houseId;
+  render();
+  qrPanel(bill,person,true);
+}
+render();
+openScannedQR();

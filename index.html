@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f3f7f1">
+  <meta name="description" content="Lịch thu gom, phiếu phí theo kỳ, thanh toán QR và đối soát tiền mặt tại khu phố.">
+  <title>Rác Đúng Lịch · Khu phố Nắng Mới</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="ledger.js"></script>
+  <script defer src="qr.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="frame top-inner">
+      <div class="brand"><span aria-hidden="true" class="brand-mark"></span><div>Rác Đúng Lịch<small>Khu phố Nắng Mới</small></div></div>
+      <div class="pick">
+        <label for="role">Vai trò</label>
+        <span class="select-wrap"><select id="role" aria-label="Chọn vai trò">
+          <option value="resident">Hộ dân</option><option value="crew">Tổ thu gom</option>
+          <option value="dispatch">Điều phối</option><option value="office">Kế toán</option>
+        </select></span>
+      </div>
+    </div>
+  </header>
+  <div class="frame">
+    <div class="workspace" id="workspace"></div>
+    <main id="view"></main>
+    <footer class="footer"><span>Dữ liệu dùng thử · Thanh toán và hóa đơn mô phỏng</span><button class="text-button" data-op="reset">Đặt lại dữ liệu</button></footer>
+  </div>
+  <dialog id="sheet" aria-labelledby="sheet-title"></dialog>
+  <div class="toast" id="notice" role="status" aria-live="polite"></div>
+  <noscript>Hãy bật JavaScript để sử dụng các luồng nghiệp vụ.</noscript>
+</body>
+</html>
