@@ -78,6 +78,12 @@
   function hydrate(data) {
     if (!data.households?.length) data.households=sampleHomes.map(h=>({...h,fee:null}));
     data.reminders ??= [];
+    for (const [billId,at] of Object.entries(data.cashReports ?? {})) {
+      if (billById(data,billId) && !paymentOf(data,billId) && typeof at==="string" && Number.isFinite(Date.parse(at))) {
+        recordPayment(data,billId,"cash",null,at);
+      }
+    }
+    delete data.cashReports;
     return data;
   }
 
@@ -85,7 +91,10 @@
   const paymentOf = (data,id) => data.payments.find(payment => payment.billId===id);
   const batchOf = (data,id) => data.batches.find(batch => batch.paymentIds.includes(id));
   const deposited = batch => batch.deposits.reduce((total,item)=>total+item.amount,0);
-  const cashLoose = (data,id) => data.payments.filter(p=>p.method==="cash" && p.collectorId===id && !batchOf(data,p.id));
+  const isSelfPayment = p => p?.channel==="Hộ tự thanh toán";
+  const isSelfCash = p => p?.method==="cash" && isSelfPayment(p);
+  const isCollectedCash = p => p.method==="cash" && !isSelfCash(p);
+  const cashLoose = (data,id) => data.payments.filter(p=>isCollectedCash(p) && p.collectorId===id && !batchOf(data,p.id));
   const batchOfId = (data,id) => data.batches.find(batch=>batch.id===id);
   const paymentById = (data,id) => data.payments.find(payment=>payment.id===id);
   const totalPayments = payments => payments.reduce((total,p)=>total+p.amount,0);
@@ -171,7 +180,7 @@
     const bill = billById(data,billId);
     if (!bill || !["qr","cash"].includes(method)) throw new Error("Phiếu thu không hợp lệ.");
     if (paymentOf(data,billId)) throw new Error("Phiếu này đã được thanh toán.");
-    if ((method==="cash" || operator) && !canCollectBill(data,operator,bill)) {
+    if (operator!==null && !canCollectBill(data,operator,bill)) {
       throw new Error("Nhân viên chỉ thu phí cho các hộ trong tuyến được giao.");
     }
     const payment = {
@@ -206,9 +215,16 @@
     return batch;
   }
 
+  function verifySelfCash(data,billId,at) {
+    const payment=paymentOf(data,billId);
+    if (!isSelfCash(payment) || payment.verifiedAt) throw new Error("Khoản tiền mặt này không còn chờ đối chiếu.");
+    payment.verifiedAt=at;
+  }
+
   function reconciliation(data,payment) {
     if (!payment) return {state:"unpaid", at:null};
     if (payment.method!=="cash") return {state:"cleared", at:payment.at};
+    if (isSelfCash(payment)) return {state:payment.verifiedAt ? "cleared" : "review",at:payment.verifiedAt ?? null};
     const batch = batchOf(data,payment.id);
     if (!batch) return {state:"pending",at:null};
     if (deposited(batch)<batch.expected) return {state:"short",at:null,batch};
@@ -216,7 +232,7 @@
   }
 
   function cashSummary(data,id) {
-    const payments = data.payments.filter(p=>p.method==="cash" && p.collectorId===id);
+    const payments = data.payments.filter(p=>isCollectedCash(p) && p.collectorId===id);
     const batches = data.batches.filter(batch=>batch.collectorId===id);
     const received = batches.reduce((total,batch)=>total+deposited(batch),0);
     return {collected:totalPayments(payments), received, remaining:totalPayments(payments)-received, payments, batches};
@@ -265,6 +281,6 @@
     collector, home, point, allows, canCollectBill, billRef, amountOf, seed, hydrate, migrate, billById, paymentOf,
     batchOf, batchOfId, paymentById, deposited, cashLoose, totalPayments,
     issuePeriod, issueForHouse, updateHouse, updateBillFee, hasReminder, sendReminder,
-    recordPayment, receiveCash, reconciliation, cashSummary,
+    recordPayment, verifySelfCash, isSelfPayment, isSelfCash, isCollectedCash, receiveCash, reconciliation, cashSummary,
   };
 })();

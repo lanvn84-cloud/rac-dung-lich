@@ -53,7 +53,7 @@ function serviceDetail(r) {
   const quoteState=r.state==="quoted" ? '<p class="note info">Lịch được giữ sau khi hộ xác nhận đề nghị.</p>' : "";
   const payment=bill && L.paymentOf(data,bill.id);
   const collection=bill ? detail([["Phiếu phí riêng",bill.id],["Tình trạng thu phí",payment ? paidMethodBadge(payment) : openBillBadge(bill)],
-    ...(payment ? [["Kênh thanh toán",esc(paymentChannel(payment))],["Thời điểm thu",clock(payment.at)]] : [])]) : "";
+    ...(payment ? [["Hình thức",paymentMethod(payment)],["Kênh thanh toán",esc(paymentChannel(payment))],[paymentTimeLabel(payment),clock(payment.at)]] : [])]) : "";
   const payout=r.paidOut ? detail([["Tiền đã chi mua đồ",amount(r.paidOut.amount)],["Người chi",operatorName(r.paidOut.operator)],["Thời điểm",clock(r.paidOut.at)]]) : "";
   return `<div class="special-view">${detail([["Yêu cầu",r.id],["Dịch vụ",serviceKind[r.kind]],["Trạng thái",badge(...serviceState[r.state])],
     ["Hộ",esc(h.name)+" · "+h.id],["Địa chỉ thu",esc(r.address)],

@@ -40,7 +40,7 @@ function adminFees() {
     ${reviewBar(scope,q,[["period","Kỳ thu",months.map(v=>[v,periodText(v)])],["point","Điểm thu gom",allChoices(pointChoices())],
       ["status","Trạng thái",allChoices([...payerStatuses,["missing","Chưa lập phiếu"]])],
       ["method","Hình thức",allChoices(paymentMethodChoices())],["channel","Kênh thanh toán",allChoices(paymentChannelChoices())]],records.length,rows.length,"Mã hộ, tên, địa chỉ hoặc mã phiếu")}
-    ${rows.length ? rows.map(({h,b,p})=>row(esc(h.name)+" · "+h.id,b ? b.id+" · "+(p ? esc(paymentChannel(p))+" · "+clock(p.at) : "Hạn "+day(b.due)) : "Chưa có phiếu cho kỳ này",
+    ${rows.length ? rows.map(({h,b,p})=>row(esc(h.name)+" · "+h.id,b ? b.id+" · "+(p ? (L.isSelfPayment(p) ? paymentMethod(p) : esc(paymentChannel(p)))+" · "+clock(p.at) : "Hạn "+day(b.due)) : "Chưa có phiếu cho kỳ này",
       b ? `<div class="pair"><strong>${amount(L.amountOf(b))}</strong>${p ? paidMethodBadge(p)+button("Xem phiếu thu","receipt",p.id,"secondary compact") : openBillBadge(b)+button("Chỉnh phí phiếu này","admin-fee",b.id,"secondary")}</div>`
         : button("Lập phiếu cho hộ","admin-issue-house",h.id,"secondary"))).join("") : noReviewMatches}</section>`;
 }
@@ -48,8 +48,7 @@ function adminFees() {
 function filterDebt(records,q,date=today()) {
   return records.bills.filter(b=>{
     if (L.paymentOf(records,b.id) || !matchesChoice(b.period,q.period)) return false;
-    const statusOk=q.status==="reported" ? Boolean(cashReport(b,records)) :
-      q.status==="pastdue" ? overdueDays(b,date)>0 : q.status==="current" ? overdueDays(b,date)===0 : true;
+    const statusOk=q.status==="pastdue" ? overdueDays(b,date)>0 : q.status==="current" ? overdueDays(b,date)===0 : true;
     const told=L.hasReminder(records,b.id,date);
     return statusOk && matchesChoice(told ? "sent" : "unsent",q.reminder) &&
       matchesHouse(q.search,L.home(records,b.houseId),b.id,b.specialId,billName(b));
@@ -64,7 +63,7 @@ function adminReminders() {
     `<section class="card"><div class="card-head"><h2>Danh sách công nợ</h2>
       ${ready.length ? button("Nhắc phiếu quá hạn trong kết quả","admin-remind-overdue") : ""}</div>
       ${reviewBar(scope,q,[["period","Kỳ thu",allChoices(periodChoices(),"Tất cả kỳ")],
-        ["status","Trạng thái",allChoices([["pastdue","Quá hạn"],["current","Chưa quá hạn"],["reported","Hộ báo đã nộp tiền mặt"]])],
+        ["status","Trạng thái",allChoices([["pastdue","Quá hạn"],["current","Chưa quá hạn"]])],
         ["reminder","Nhắc phí",allChoices([["sent","Đã nhắc hôm nay"],["unsent","Chưa nhắc hôm nay"]])]],
         pending.length,rows.length,"Mã hộ, tên, địa chỉ hoặc mã phiếu")}
     </section>`+
@@ -84,8 +83,8 @@ function residentNotifications() {
       const b=L.billById(data,item.billId), p=L.paymentOf(data,b.id);
       return row("Phí rác kỳ "+periodText(b.period)+" · "+b.id,
         clock(item.at)+" · "+amount(L.amountOf(b))+" · Hạn "+day(b.due),
-        `<div class="pair">${p ? badge("Đã thanh toán") : openBillBadge(b)}
-          ${!p ? button(cashReport(b) ? "Xem báo nộp" : "Thanh toán","resident-pay",b.id,"compact") : ""}
+        `<div class="pair">${p ? badge(paidStatus(p)) : openBillBadge(b)}
+          ${!p ? button("Thanh toán","resident-pay",b.id,"compact") : ""}
           ${item.readAt ? "" : button("Đánh dấu đã đọc","read-reminder",item.id,"secondary compact")}</div>`);
     }).join("") : '<p class="empty">Chưa có thông báo nhắc phí.</p>'}</section>`;
 }
