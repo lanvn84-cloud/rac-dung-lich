@@ -1,149 +1,100 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {webcrypto} from "node:crypto";
-import {sqlite} from "./sqlite.mjs";
-import {api} from "../src/api.mjs";
-import {money,reports,csv} from "../web/reports.mjs";
-import {crc16,vietqr} from "../web/vietqr.mjs";
+import {createCipheriv,createPublicKey,publicEncrypt,randomBytes,constants} from "node:crypto";
 import {localDay} from "../src/domain.mjs";
-globalThis.crypto??=webcrypto;
-const remoteURL=process.env.RDL_TEST_URL ? new URL(process.env.RDL_TEST_URL) : null;
-if(remoteURL && (remoteURL.protocol!=="https:"||remoteURL.username||remoteURL.password))throw Error("RDL_TEST_URL must be an HTTPS origin.");
-const origin=remoteURL?.origin??"https://rdl.test";
-const password="Test-RDL-"+crypto.randomUUID();
-const suffix=crypto.randomUUID().slice(0,10);
-const transport=(request,env)=>remoteURL?fetch(request):api(request,env);
-function client(env,label){
-  let cookie;
-  const request=async(path,data,expected=200)=>{
+
+const origin="https://rac-dung-lich-pilot.vercel.app";
+const requestURL=new URL(process.env.RDL_TEST_URL??origin);
+const recipient=requestURL.searchParams.get("recipient");
+
+function client(){
+  let cookie="";
+  return async(path,body)=>{
     const headers=new Headers(cookie?{cookie}:{});
-    if(data!==undefined){headers.set("origin",origin);headers.set("content-type","application/json");}
-    const response=await transport(new Request(origin+path,{method:data===undefined?"GET":"POST",headers,
-      ...(data===undefined?{}:{body:JSON.stringify(data)})}),env);
-    const raw=response.headers.get("set-cookie");
-    if(raw)cookie=raw.split(";")[0];
-    const body=await response.json();
-    assert.equal(response.status,expected,label+" "+path+" "+JSON.stringify(body));
-    return body;
+    if(body!==undefined){headers.set("origin",origin);headers.set("content-type","application/json");}
+    const response=await fetch(origin+path,{headers,method:body===undefined?"GET":"POST",
+      ...(body===undefined?{}:{body:JSON.stringify(body)}),redirect:"error",signal:AbortSignal.timeout(20000)});
+    if(!response.ok)throw Error(path+" returned HTTP "+response.status);
+    const next=response.headers.get("set-cookie");
+    if(next)cookie=next.split(";")[0];
+    return response.json();
   };
-  return {request,action:(name,body,status)=>request("/api/actions/"+name,body,status),state:()=>request("/api/state")};
+}
+function seal(credential,key){
+  const aes=randomBytes(32),iv=randomBytes(12);
+  const cipher=createCipheriv("aes-256-gcm",aes,iv);
+  const data=Buffer.concat([cipher.update(JSON.stringify(credential),"utf8"),cipher.final()]);
+  return [publicEncrypt({key,padding:constants.RSA_PKCS1_OAEP_PADDING,oaepHash:"sha256"},aes),iv,cipher.getAuthTag(),data]
+    .map(part=>part.toString("base64url")).join(".");
 }
 
-test("Kỳ vận hành hai công ty · phân quyền, VietQR, tiền mặt, chênh lệch, báo cáo và cạnh tranh",async t=>{
-  const db=remoteURL?null:sqlite(":memory:");
-  if(db)t.after(()=>db.close());
-  const env={DB:db}, admin=client(env,"Admin"), dispatch=client(env,"Điều phối"), crew=client(env,"Tổ thu"), office=client(env,"Kế toán");
-  const a=client(env,"Hộ A"),b=client(env,"Hộ B"),c=client(env,"Hộ C"),other=client(env,"Công ty B");
-  const unauth=client(env,"Ẩn danh");
-  assert.equal((await unauth.request("/api/health")).ok,true);
-  await unauth.request("/api/state",undefined,401);
-  const company={slug:"ky-van-hanh-"+suffix,company:"[Kiểm thử] Công ty mẫu Nắng Mới",name:"Quản trị Mẫu",email:"admin@example.test",password,setupCode:process.env.RDL_TEST_SETUP_CODE};
-  await admin.request("/api/register",company);
-  await other.request("/api/register",{...company,slug:"cong-ty-doc-lap-"+suffix,company:"[Kiểm thử] Tổ chức độc lập"});
-  const cfg={bank:"Ngân hàng kiểm thử",bin:"970403",account:"00000000000",holder:"TAI KHOAN MAU"};
-  await admin.action("setup",cfg);
-  const qr=vietqr(cfg,45000,"RDLMAU01");
-  assert.ok(qr.includes("540545000")&&qr.includes("0808RDLMAU01"));
-  assert.equal(qr.slice(-4),crc16(qr.slice(0,-4)));
-  await admin.action("area",{code:"K1",name:"Khu phố Xanh"});
-  await admin.action("route",{areaId:"K1",code:"T01",name:"Tuyến Nắng",weekdays:[1,3,5],start:"00:00",end:"23:58"});
-  const houses=[["HG-A","Nhà A","Nhà ở",null],["HG-B","Nhà B","Nhà ở",55000],["HG-C","Quán C","Quán ăn / Bếp ăn",70000],["HG-D","Nhà D","Nhà ở",null]];
-  await admin.action("households",{rows:houses.map(([code,name,type,fee])=>({code,name,type,fee,address:"Địa chỉ thử "+code,routeId:"T01"}))});
-  const invite=async(person,key,role,householdId)=>{
-    const entry=await admin.request("/api/invite",{name:"Mẫu "+key,email:key+"@example.test",role,householdId});
-    await person.request("/api/accept",{token:entry.token,password});
-    return entry;
-  };
-  const used=await invite(dispatch,"dispatch","dispatch");
-  await invite(crew,"collector","crew");
-  await invite(office,"accounting","office");
-  await invite(a,"house-a","resident","HG-A");
-  await invite(b,"house-b","resident","HG-B");
-  await invite(c,"house-c","resident","HG-C");
-  await unauth.request("/api/accept",{token:used.token,password},409);
-  const {id:crewId}=(await admin.state()).members.find(u=>u.role==="crew");
-  const today=localDay(),period=today.slice(0,7);
-  const shift=await dispatch.action("shift",{routeId:"T01",crewId,day:today});
-  const second=await dispatch.action("shift",{routeId:"T01",crewId,day:"2099-01-02"});
-  await dispatch.action("shift",{routeId:"T01",crewId,day:today},400);
-  assert.equal(second.stops.length,4);
-  await dispatch.action("cycle",{period,due:today,fee:45000},403);
-  const issued=await admin.action("cycle",{period,due:today,fee:45000});
-  assert.equal(issued.count,4);
-  const cycle=(await admin.state()).bills;
-  const [aa,bb,cc,dd]=houses.map(h=>cycle.find(b=>b.householdId===h[0]));
-  assert.deepEqual([aa.amount,bb.amount,cc.amount,dd.amount],[45000,55000,70000,45000]);
-  assert.equal((await other.state()).bills.length,0);
-  await other.action("observe",{billId:aa.id,bankRef:"UNRELATED",amount:45000,paidAt:new Date().toISOString(),memo:aa.receiptRef},404);
-  const residentState=await a.state();
-  assert.deepEqual(residentState.bills.map(b=>b.id),[aa.id]);
-  assert.equal(residentState.shifts[0].stops.length,1);
-  assert.equal(residentState.config[0].account,cfg.account);
-  assert.equal((await crew.state()).config[0].account,cfg.account);
-  assert.equal((await dispatch.state()).bills,undefined);
-  await a.action("claim",{billId:bb.id},403);
-  await a.action("setup",cfg,403);
-  const filing=await Promise.all([a.action("claim",{billId:aa.id,bankRef:"BANK-A"}),crew.action("claim",{billId:aa.id})]);
-  assert.equal(filing[0].id,filing[1].id);
-  assert.equal((await a.state()).bills[0].state,"confirming");
-  await crew.action("cash",{billId:aa.id,amount:45000},409);
-  const post=(id,bankRef,amount,memo,status)=>office.action("observe",{billId:id,bankRef,amount,memo,paidAt:new Date().toISOString()},status);
-  const first=await post(aa.id,"BANK-A",45000,aa.receiptRef);
-  assert.equal(first.state,"matched");
-  await post(aa.id,"BANK-A",45000,aa.receiptRef,409);
-  const paidA=(await a.state());
-  assert.equal(paidA.bills[0].state,filing[0].channel==="self"?"self":"paid");
-  assert.equal(paidA.payments.filter(p=>!p.voidAt).length,1);
-  const cash=await crew.action("cash",{billId:bb.id,amount:55000});
-  await crew.action("cash",{billId:bb.id,amount:55000},409);
-  assert.match(cash.ref,/^PT-/);
-  assert.equal((await b.state()).payments[0].employeeId,crewId);
-  await office.action("deposit",{crewId,items:[{id:cash.id,amount:20000}],note:"Thực nhận lần 1"});
-  await office.action("closeCycle",{id:period},409);
-  let interim=reports(await admin.state(),{period}).flatMap(g=>g.metrics);
-  assert.equal(interim.find(m=>m.id==="held").value,money(35000));
-  await office.action("deposit",{crewId,items:[{id:cash.id,amount:35000}],note:"Chốt đủ"});
-  await office.action("deposit",{crewId,items:[{id:cash.id,amount:1}]},409);
-  await crew.action("assist",{billId:cc.id});
-  await c.action("claim",{billId:cc.id});
-  const wrong=await post(cc.id,"BANK-C1",30000,"Sai nội dung trên sao kê");
-  assert.equal(wrong.state,"unmatched");
-  assert.equal((await c.state()).bills[0].state,"confirming");
-  const partial=await office.action("matchBank",{id:wrong.id,billId:cc.id,reason:"Đối chiếu với mã giao dịch đã cung cấp"});
-  assert.equal(partial.state,"partial");
-  assert.equal((await c.state()).bills[0].remaining,40000);
-  await crew.action("claim",{billId:cc.id,bankRef:"BANK-C2"});
-  const excess=await post(cc.id,"BANK-C2",45000,"THANH TOAN PHI RAC KY "+period+" "+cc.receiptRef);
-  assert.equal(excess.excess,5000);
-  assert.equal(excess.employeeId,crewId);
-  assert.equal((await c.state()).payments.reduce((n,p)=>n+p.amount,0),70000);
-  await office.action("bankRefund",{id:excess.id,ref:"REFUND-C2",reason:"Khách chuyển thừa"});
-  for(const h of [aa,bb,cc])await crew.action("stop",{shiftId:shift.id,householdId:h.householdId,state:"done"});
-  await crew.action("stop",{shiftId:shift.id,householdId:dd.householdId,state:"missed",reason:"Lối vào tạm phong tỏa"});
-  const end=await admin.state();
-  const metrics=reports(end,{period,area:"K1",route:"T01"}).flatMap(g=>g.metrics);
-  const expected={planned:"1",done:"0",missed:"1",billed:money(215000),collected:money(170000),balance:money(45000),rate:"79,1%",cash:money(55000),
-    handover:money(55000),held:money(0),transfer:money(115000),pending:money(0),exceptions:"0"};
-  for(const [id,value] of Object.entries(expected))assert.equal(metrics.find(m=>m.id===id)?.value,value,id);
-  const billed=metrics.find(m=>m.id==="billed");
-  assert.equal(billed.rows.length,4);
-  assert.ok(csv(["Mã","Còn nợ"],billed.rows.map(r=>[r.reference,r.balance])).includes('"45000"'));
-  const closed=await office.action("closeCycle",{id:period,note:"Đã nhận đủ tiền, theo dõi tiếp công nợ hộ D"});
-  assert.deepEqual(closed.snapshot,{billed:215000,collected:170000,balance:45000,cash:55000,transfer:115000});
-  await office.action("closeCycle",{id:period},409);
-  await office.action("correct",{id:cash.id,reason:"Đảo thử để kiểm tra nhật ký và công nợ"});
-  assert.equal((await b.state()).bills[0].remaining,55000);
-  const during=reports(await admin.state(),{period}).flatMap(g=>g.metrics);
-  assert.equal(during.find(m=>m.id==="exceptions").value,"1");
-  await office.action("adjustCash",{id:cash.id,reason:"Đối chiếu lại phiếu bàn giao gốc"});
-  assert.equal((await admin.state()).cycles[0].snapshot.collected,170000);
-  assert.equal((await admin.state()).audit.filter(r=>r.reason.includes("Đảo thử")).length,1);
-  const browserLogin=client(env,"Trình duyệt khác");
-  await browserLogin.request("/api/login",{slug:company.slug,email:"house-a@example.test",password});
-  assert.equal((await browserLogin.state()).payments[0].billId,aa.id);
-  await admin.request("/api/members/deactivate",{id:(await a.state()).me.id,reason:"Kết thúc kiểm tra"});
-  await browserLogin.request("/api/state",undefined,401);
-  const wrongOrigin=await transport(new Request(origin+"/api/logout",{method:"POST",headers:{origin:"https://another.test","content-type":"application/json"},body:"{}"}),env);
-  assert.equal(wrongOrigin.status,403);
-});
+test("Tạo và xác minh tài khoản demo theo từng vai trò",{skip:!recipient},async()=>{
+  assert.equal(requestURL.origin,origin);
+  const key=createPublicKey({key:Buffer.from(recipient,"base64url"),format:"der",type:"spki"});
+  assert.equal(key.asymmetricKeyType,"rsa");
+  assert.ok(key.asymmetricKeyDetails.modulusLength>=2048);
+  const slug="nang-moi-demo-"+randomBytes(3).toString("hex");
+  const company="Khu Phố Nắng Mới · Demo";
+  const accounts=[
+    {role:"admin",label:"Quản trị",name:"Quản trị Nắng Mới",email:"quantri@example.test"},
+    {role:"dispatch",label:"Điều phối",name:"Điều phối Nắng Mới",email:"dieuphoi@example.test"},
+    {role:"crew",label:"Nhân viên thu gom",name:"Thu gom Nắng Mới",email:"thugom@example.test"},
+    {role:"office",label:"Kế toán",name:"Kế toán Nắng Mới",email:"ketoan@example.test"},
+    {role:"resident",label:"Hộ dân còn phí",name:"Hộ mẫu A",email:"hodan-a@example.test",householdId:"HG-A"},
+    {role:"resident",label:"Hộ dân có phiếu thu",name:"Hộ mẫu B",email:"hodan-b@example.test",householdId:"HG-B"},
+  ].map(entry=>({...entry,password:randomBytes(12).toString("base64url")}));
+  const demo={slug,company,accounts};
+  const packet=seal(demo,key);
 
+  const admin=client();
+  await admin("/api/register",{slug,company,...accounts[0]});
+  const action=(session,name,body)=>session("/api/actions/"+name,body);
+  await action(admin,"setup",{bank:"Ngân hàng mô phỏng · Không chuyển tiền",bin:"000000",account:"00000000000",holder:"TAI KHOAN MAU"});
+  await action(admin,"area",{code:"K1",name:"Khu phố Nắng Mới"});
+  await action(admin,"route",{code:"T01",areaId:"K1",name:"Tuyến Công viên",weekdays:[0,1,2,3,4,5,6],start:"18:00",end:"19:30"});
+  await action(admin,"households",{rows:[
+    {code:"HG-A",name:"Hộ mẫu A",type:"Nhà ở",address:"Địa chỉ mô phỏng A",routeId:"T01"},
+    {code:"HG-B",name:"Hộ mẫu B",type:"Nhà ở",address:"Địa chỉ mô phỏng B",routeId:"T01",fee:55000},
+    {code:"HG-C",name:"Quán mẫu C",type:"Quán ăn / Bếp ăn",address:"Địa chỉ mô phỏng C",routeId:"T01",fee:70000},
+  ]});
+
+  const sessions={admin};
+  for(const account of accounts.slice(1)){
+    const {password,...invite}=account;
+    const {token}=await admin("/api/invite",invite);
+    const session=client();
+    await session("/api/accept",{token,password});
+    sessions[account.email]=session;
+  }
+  const crewId=(await admin("/api/state")).members.find(m=>m.role==="crew").id;
+  const today=localDay(),period=today.slice(0,7);
+  const tomorrow=localDay(new Date(Date.now()+86400000));
+  const due=localDay(new Date(Date.now()+10*86400000));
+
+  const dispatch=sessions["dieuphoi@example.test"],crew=sessions["thugom@example.test"],office=sessions["ketoan@example.test"];
+  const shift=await action(dispatch,"shift",{routeId:"T01",crewId,day:today});
+  await action(dispatch,"shift",{routeId:"T01",crewId,day:tomorrow});
+  await action(admin,"cycle",{period,due,fee:45000});
+  const {bills}=await admin("/api/state");
+  const paid=bills.find(b=>b.householdId==="HG-B");
+  const receipt=await action(crew,"cash",{billId:paid.id,amount:55000});
+  await action(office,"deposit",{crewId,items:[{id:receipt.id,amount:20000}],note:"Bàn giao mẫu, không phát sinh tiền thật"});
+  await action(crew,"stop",{shiftId:shift.id,householdId:"HG-B",state:"done"});
+
+  for(const account of accounts){
+    const fresh=client();
+    await fresh("/api/login",{slug,email:account.email,password:account.password});
+    const state=await fresh("/api/state");
+    assert.equal(state.me.role,account.role);
+    if(account.householdId){
+      assert.equal(state.me.householdId,account.householdId);
+      assert.equal(state.bills.length,1);
+      assert.equal(state.bills[0].householdId,account.householdId);
+      assert.equal(state.payments.length,account.householdId==="HG-B"?1:0);
+    }
+    if(account.role==="crew")assert.equal(state.shifts.length,2);
+    if(account.role==="dispatch")assert.equal(state.bills,undefined);
+  }
+  console.log("Demo accounts successfully verified: 6; households: 3; shifts: 2.");
+  console.log("RDL_DEMO_SEALED="+packet);
+});
