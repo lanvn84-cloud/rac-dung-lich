@@ -1,0 +1,203 @@
+name: Expand Nắng Mới pilot data
+on:
+  push:
+    branches: [ops/demo-expand-nang-moi]
+    paths: [.github/workflows/demo-expansion.yml]
+permissions:
+  contents: write
+jobs:
+  provision:
+    runs-on: ubuntu-latest
+    timeout-minutes: 11
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - name: Seed and verify isolated demo data
+        shell: bash
+        run: |
+          node --input-type=module <<'RDL_EXPANSION'
+          import assert from "node:assert/strict";
+          import {constants,createCipheriv,createPublicKey,generateKeyPairSync,privateDecrypt,publicEncrypt,randomBytes} from "node:crypto";
+          import {setTimeout as delay} from "node:timers/promises";
+          
+          const origin="https://rac-dung-lich-pilot.vercel.app";
+          const slug="nang-moi-demo-679c5e";
+          const administrator="quantri@example.test";
+          const branch="ops/demo-expand-nang-moi";
+          const repo="lanvn84-cloud/rac-dung-lich";
+          const prefix=".rdl-demo-expansion";
+          const {GITHUB_TOKEN}=process.env;
+          const headers={authorization:"Bearer "+GITHUB_TOKEN,accept:"application/vnd.github+json","x-github-api-version":"2022-11-28"};
+          assert.equal(process.env.GITHUB_REPOSITORY,repo);
+          assert.equal(process.env.GITHUB_REF_NAME,branch);
+          
+          function contentUrl(path){return "https://api.github.com/repos/"+repo+"/contents/"+prefix+"/"+path;}
+          async function read(path){
+            const result=await fetch(contentUrl(path)+"?ref="+encodeURIComponent(branch),{headers,signal:AbortSignal.timeout(10000)});
+            if(result.status===404)return null;
+            if(!result.ok)throw Error("Read runner exchange: "+result.status);
+            const file=await result.json();
+            return {sha:file.sha,data:JSON.parse(Buffer.from(file.content,"base64").toString())};
+          }
+          async function write(path,data){
+            const old=await read(path);
+            const result=await fetch(contentUrl(path),{method:"PUT",headers:{...headers,"content-type":"application/json"},
+              body:JSON.stringify({message:"Record isolated demo provisioning exchange",branch,...(old?{sha:old.sha}:{}),
+                content:Buffer.from(JSON.stringify(data),"utf8").toString("base64")}),signal:AbortSignal.timeout(15000)});
+            if(!result.ok)throw Error("Write runner exchange: "+result.status);
+          }
+          function client(){
+            let cookie="";
+            return async(path,body)=>{
+              const h=new Headers(cookie?{cookie}:{});
+              if(body!==undefined){h.set("origin",origin);h.set("content-type","application/json");}
+              const response=await fetch(origin+path,{headers:h,method:body===undefined?"GET":"POST",
+                ...(body===undefined?{}:{body:JSON.stringify(body)}),redirect:"error",signal:AbortSignal.timeout(18000)});
+              if(!response.ok)throw Error(path+" returned HTTP "+response.status);
+              const next=response.headers.get("set-cookie");
+              if(next)cookie=next.split(";")[0];
+              return response.json();
+            };
+          }
+          function seal(value,key){
+            const aes=randomBytes(32),iv=randomBytes(12);
+            const cipher=createCipheriv("aes-256-gcm",aes,iv);
+            const data=Buffer.concat([cipher.update(JSON.stringify(value),"utf8"),cipher.final()]);
+            return [publicEncrypt({key,padding:constants.RSA_PKCS1_OAEP_PADDING,oaepHash:"sha256"},aes),iv,cipher.getAuthTag(),data]
+              .map(part=>part.toString("base64url")).join(".");
+          }
+          const dayFormat=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Ho_Chi_Minh",year:"numeric",month:"2-digit",day:"2-digit"});
+          function localDay(value){return dayFormat.format(value);}
+          const addDays=(date,days)=>new Date(date.getTime()+days*86400000);
+          const named=(v)=>String(v+1).padStart(2,"0");
+          const password=()=>randomBytes(12).toString("base64url");
+          const open=(key,payload)=>privateDecrypt({key,padding:constants.RSA_PKCS1_OAEP_PADDING,oaepHash:"sha256"},Buffer.from(payload,"base64url")).toString("utf8");
+          const {publicKey,privateKey}=generateKeyPairSync("rsa",{modulusLength:2048});
+          const challenge=randomBytes(16).toString("hex");
+          await write("receiver.json",{challenge,runId:process.env.GITHUB_RUN_ID,key:publicKey.export({type:"spki",format:"der"}).toString("base64url")});
+          let request;
+          for(let i=0;i<110;i++){
+            const payload=(await read("request.json"))?.data;
+            if(payload?.challenge===challenge){request=payload;break;}
+            await delay(3000);
+          }
+          assert.ok(request,"No authenticated import request was delivered");
+          const receiver=createPublicKey({key:Buffer.from(request.recipient,"base64url"),format:"der",type:"spki"});
+          assert.equal(receiver.asymmetricKeyType,"rsa");
+          assert.ok(receiver.asymmetricKeyDetails.modulusLength>=2048);
+          const result={slug,accounts:[],verified:0,summary:null,error:null};
+          const action=(session,name,body)=>session("/api/actions/"+name,body);
+          const admin=client();
+          let existing;
+          try{
+            await admin("/api/login",{slug,email:administrator,password:open(privateKey,request.sealed)});
+            existing=await admin("/api/state");
+            assert.equal(existing.company.slug,slug);
+            assert.equal(existing.me.role,"admin");
+            const demoBank=existing.config.find(c=>c.id==="payment");
+            const maySeedLedger=demoBank?.bin==="000000"&&/^0+$/.test(demoBank.account);
+            const zones=[
+              {area:"K2",name:"Bờ Kênh",route:"T02",start:"06:30",end:"08:00"},
+              {area:"K3",name:"Chợ Hoa",route:"T03",start:"15:30",end:"17:00"},
+              {area:"K4",name:"Khu Phố Xanh",route:"T04",start:"18:00",end:"19:30"},
+            ];
+            for(const zone of zones){
+              if(!existing.areas.some(a=>a.id===zone.area))await action(admin,"area",{code:zone.area,name:zone.name});
+              const route=existing.routes.find(r=>r.id===zone.route);
+              if(route)assert.equal(route.areaId,zone.area);
+              else await action(admin,"route",{code:zone.route,areaId:zone.area,name:"Tuyến "+zone.name,weekdays:[0,1,2,3,4,5,6],start:zone.start,end:zone.end});
+            }
+            const types=[{type:"Nhà ở",fee:null},{type:"Quán ăn / Bếp ăn",fee:75000},{type:"Cửa hàng / Tạp hóa",fee:60000}];
+            const houses=Array.from({length:24},(_,i)=>{
+              const zone=zones[i%zones.length],n=named(i);
+              const kind=i%6===4?types[1]:i%6===5?types[2]:types[0];
+              assert.ok(existing.types.includes(kind.type));
+              const code="HG-M"+n;
+              return {code,name:(kind.type===types[0].type?"Hộ":kind.type===types[1].type?"Quán ăn":"Tạp hóa")+" mẫu "+n,
+                address:"Điểm mẫu "+n+" · "+zone.name,routeId:zone.route,...kind};
+            });
+            assert.ok(houses.every(h=>!existing.households.some(x=>x.id===h.code)),"Household demo codes are already in use");
+            await action(admin,"households",{rows:houses});
+            const planned=[
+              ...houses.slice(0,12).map((h,i)=>({role:"resident",label:h.code,name:h.name,email:"hodan"+named(i)+"@example.test",householdId:h.code,password:password()})),
+              ...Array.from({length:5},(_,i)=>({role:"crew",label:"Thu gom "+named(i),name:"Nhân viên mẫu "+named(i),email:"thugom"+named(i)+"@example.test",password:password(),route:zones[i%3].route})),
+            ];
+            const sessions=new Map();
+            for(const {password:pass,...account} of planned){
+              const {token}=await admin("/api/invite",account);
+              const person=client();
+              await person("/api/accept",{token,password:pass});
+              result.accounts.push({...account,password:pass});
+              sessions.set(account.email,person);
+            }
+            const state=await admin("/api/state");
+            const crews=planned.filter(a=>a.role==="crew");
+            const newIds=new Set(houses.map(h=>h.code));
+            const now=new Date(state.now??Date.now());
+            const first=localDay(now).slice(0,7)+"-01";
+            const used=new Set(state.cycles.map(c=>c.id));
+            const pastMonth=localDay(addDays(new Date(first+"T12:00:00+07:00"),-1)).slice(0,7);
+            const past=Array.from({length:6},(_,i)=>localDay(new Date(Date.UTC(+pastMonth.slice(0,4),+pastMonth.slice(5,7)-1-i,15))).slice(0,7)).find(p=>!used.has(p));
+            const future=Array.from({length:6},(_,i)=>localDay(new Date(Date.UTC(+first.slice(0,4),+first.slice(5,7)-1+i,15))).slice(0,7)).find(p=>!used.has(p));
+            assert.ok(past&&future,"No unused fee periods");
+            await action(admin,"cycle",{period:past,due:past+"-15",fee:45000});
+            await action(admin,"cycle",{period:future,due:future+"-15",fee:45000});
+            const billByHome=new Map((await admin("/api/state")).bills.filter(b=>b.period===past&&newIds.has(b.householdId)).map(b=>[b.householdId,b]));
+            for(const [i,crew] of crews.entries()){
+              const member=state.members.find(u=>u.email===crew.email);
+              assert.ok(member);
+              const stagger=Math.floor(i/3);
+              const shift=await action(admin,"shift",{routeId:crew.route,crewId:member.id,day:localDay(addDays(now,-4+stagger))});
+              for(const days of [1,4])await action(admin,"shift",{routeId:crew.route,crewId:member.id,day:localDay(addDays(now,days+stagger))});
+              const advance=sessions.get(crew.email);
+              for(const [j,stop] of shift.stops.slice(i<3?0:3,i<3?3:6).entries()){
+                await action(advance,"stop",{shiftId:shift.id,householdId:stop.householdId,state:j===2?"missed":"done",...(j===2?{reason:"Mô phỏng: điểm tập kết chưa sẵn sàng"}:{})});
+              }
+              if(maySeedLedger){
+                const bill=billByHome.get(houses[i].code);
+                const receipt=await action(advance,"cash",{billId:bill.id,amount:bill.amount});
+                if(i%3!==2)await action(admin,"deposit",{crewId:member.id,items:[{id:receipt.id,amount:i%3===0?bill.amount:Math.min(20000,bill.amount)}],note:"Bàn giao mẫu, không phát sinh tiền thật"});
+              }
+            }
+            if(maySeedLedger){
+              for(const i of [5,6,7]){
+                const bill=billByHome.get(houses[i].code);
+                await action(admin,"observe",{billId:bill.id,bankRef:"DEMOBANK-"+bill.id.slice(0,8).toUpperCase(),
+                  amount:bill.amount,paidAt:new Date().toISOString(),memo:"DỮ LIỆU MÔ PHỎNG "+bill.receiptRef});
+              }
+              for(const i of [8,9]){
+                const bill=billByHome.get(houses[i].code);
+                await action(sessions.get(planned[i].email),"claim",{billId:bill.id,bankRef:"DEMO-CHO-"+named(i)});
+              }
+            }
+            for(const account of result.accounts){
+              const login=client();
+              await login("/api/login",{slug,email:account.email,password:account.password});
+              const state=await login("/api/state");
+              assert.equal(state.me.role,account.role);
+              if(account.role==="resident"){
+                assert.equal(state.me.householdId,account.householdId);
+                assert.ok(state.bills.length>=2&&state.bills.every(b=>b.householdId===account.householdId));
+                assert.ok(state.shifts.length&&state.shifts.every(s=>s.stops.every(p=>p.householdId===account.householdId)));
+              }else{
+                assert.equal(state.shifts.length,3);
+                assert.ok(state.shifts.every(s=>s.crewId===state.me.id&&s.routeId===account.route));
+              }
+              result.verified++;
+            }
+            const final=await admin("/api/state");
+            assert.equal(final.households.length-existing.households.length,24);
+            assert.equal(final.shifts.length-existing.shifts.length,15);
+            result.summary={newHouseholds:final.households.length-existing.households.length,households:final.households.length,
+              routes:final.routes.length,shifts:final.shifts.length,newShifts:final.shifts.length-existing.shifts.length,
+              newBills:final.bills.length-existing.bills.length,bills:final.bills.length,
+              newPayments:final.payments.length-existing.payments.length,newClaims:final.claims.length-existing.claims.length,
+              newDeposits:final.deposits.length-existing.deposits.length,feeMonths:[past,future]};
+          }catch(error){
+            result.error=String(error.message).slice(0,180);
+          }
+          await write("result.json",{challenge,runId:process.env.GITHUB_RUN_ID,sealed:seal(result,receiver)});
+          console.log("Demo imports verified: "+result.verified+"; "+(result.summary ? "data populated" : "partial import"));
+          if(result.error){console.error(result.error);process.exitCode=1;}
+          
+          RDL_EXPANSION
