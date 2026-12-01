@@ -10,7 +10,7 @@
     {id:"D02", name:"Điểm 02", address:"Hẻm 28"},
     {id:"D03", name:"Điểm 03", address:"Hẻm 42"},
   ];
-  const homes = [
+  const sampleHomes = [
     {id:"HG-028", name:"Hộ An", address:"28/12, Đường Nắng Mới", point:"D02"},
     {id:"HG-029", name:"Hộ Hạnh", address:"28/16, Đường Nắng Mới", point:"D02"},
     {id:"HG-016", name:"Hộ Lâm", address:"16/5, Đường Nắng Mới", point:"D01"},
@@ -21,24 +21,27 @@
   const feedbackTopics = ["Xe chưa đến theo lịch","Rác còn tại điểm hẹn","Rác rơi vãi sau khi thu"];
   const incidentTypes = ["Lối vào bị cản trở","Không tìm thấy vị trí đặt rác","Sự cố xe thu gom"];
   const collector = id => collectors.find(item => item.id === id);
-  const home = id => homes.find(item => item.id === id);
+  const home = (data,id) => data.households.find(item => item.id === id);
   const point = id => points.find(item => item.id === id);
-  const allows = (collectorId, houseId) => Boolean(collector(collectorId)?.points.includes(home(houseId)?.point));
+  const allows = (data,collectorId,houseId) => Boolean(collector(collectorId)?.points.includes(home(data,houseId)?.point));
   const billRef = (houseId, period) => "PT-" + period.slice(2).replace("-","") + "-" + houseId.slice(3);
-  const billFor = (houseId, period, due=period+"-10", fee=45000) => ({
+  const billFor = (houseId, period, due=period+"-10", fee=45000, household=sampleHomes.find(h=>h.id===houseId)) => ({
     id:billRef(houseId, period), houseId, period,
+    householdName:household?.name, householdAddress:household?.address,
     due, items:[{label:"Dịch vụ thu gom rác sinh hoạt", amount:fee}],
   });
   const amountOf = bill => bill.items.reduce((total,item) => total+item.amount,0);
   const reference = (bill, method) => ({qr:"QR-",cash:"TM-",wallet:"VI-"})[method] + bill.id.slice(3);
 
   function seed() {
-    const bills = [activePeriod,"2026-11","2026-10"].flatMap(period => homes.map(h => billFor(h.id, period)));
+    const bills = [activePeriod,"2026-11","2026-10"].flatMap(period => sampleHomes.map(h => billFor(h.id, period)));
+    bills.push(billFor("HG-042","2026-09"));
     const data = {
-      bills, payments:[], batches:[],
+      bills, payments:[], batches:[], households:[], reminders:[],
       route:{start:"18:00",end:"19:30",changedAt:null,stops:{D01:"done",D02:"waiting",D03:"waiting"},incidents:{}},
       tickets:[{id:"PA-001", houseId:"HG-042", topic:1, note:"Rác còn ở đầu hẻm sau giờ thu gom.", status:"new", assignedTo:null, at:"2026-12-01T03:35:00Z", events:[]}],
     };
+    hydrate(data);
     const listed = [
       ["HG-016",activePeriod,"qr",null,"2026-12-01T04:18:00Z"],
       ["HG-042",activePeriod,"cash","NV-02","2026-12-01T05:12:00Z"],
@@ -58,6 +61,12 @@
     return data;
   }
 
+  function hydrate(data) {
+    if (!data.households?.length) data.households=sampleHomes.map(h=>({...h,fee:null}));
+    data.reminders ??= [];
+    return data;
+  }
+
   const billById = (data,id) => data.bills.find(bill => bill.id===id);
   const paymentOf = (data,id) => data.payments.find(payment => payment.billId===id);
   const batchOf = (data,id) => data.batches.find(batch => batch.paymentIds.includes(id));
@@ -67,19 +76,85 @@
   const paymentById = (data,id) => data.payments.find(payment=>payment.id===id);
   const totalPayments = payments => payments.reduce((total,p)=>total+p.amount,0);
 
-  function issuePeriod(data,period,due,fee) {
+  function validateFee(fee) {
+    if (!Number.isSafeInteger(fee) || fee<=0) throw new Error("Mức thu phải là số nguyên lớn hơn 0.");
+  }
+
+  function validateCycle(period,due,fee) {
+    const date=new Date(due);
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period) ||
-        !/^\d{4}-\d{2}-\d{2}$/.test(due) || due<period+"-01" ||
-        !Number.isSafeInteger(fee) || fee<=0) throw new Error("Kiểm tra lại kỳ thu, hạn đóng và mức thu.");
+        !/^\d{4}-\d{2}-\d{2}$/.test(due) || !Number.isFinite(date.getTime()) ||
+        date.toISOString().slice(0,10)!==due || due<period+"-01") {
+      throw new Error("Hạn đóng phải là ngày hợp lệ từ đầu kỳ trở đi.");
+    }
+    validateFee(fee);
+  }
+
+  function issuePeriod(data,period,due,fee) {
+    validateCycle(period,due,fee);
     if (data.bills.some(bill=>bill.period===period)) throw new Error("Kỳ này đã lập phiếu phí.");
-    data.bills.unshift(...homes.map(h=>billFor(h.id,period,due,fee)));
+    const bills=data.households.map(h=>billFor(h.id,period,due,h.fee ?? fee,h));
+    data.bills.unshift(...bills);
+    return bills.length;
+  }
+
+  function issueForHouse(data,houseId,period,due,fee) {
+    const h=home(data,houseId);
+    if (!h) throw new Error("Hộ dân không hợp lệ.");
+    validateCycle(period,due,fee);
+    const id=billRef(h.id,period);
+    if (billById(data,id)) throw new Error("Hộ này đã có phiếu trong kỳ.");
+    data.bills.unshift(billFor(h.id,period,due,fee,h));
+    return id;
+  }
+
+  function updateHouse(data,values,editing) {
+    const record={
+      id:values.id.trim().toUpperCase(),name:values.name.trim().slice(0,100),
+      address:values.address.trim().slice(0,180),point:values.point,fee:values.fee,
+    };
+    if (!/^HG-\d{3,6}$/.test(record.id) || !record.name || !record.address || !point(record.point)) {
+      throw new Error("Nhập mã hộ theo mẫu HG-030, tên hộ, địa chỉ và điểm thu gom.");
+    }
+    if (record.fee!==null) validateFee(record.fee);
+    const existing=home(data,record.id);
+    if (existing && !editing) throw new Error("Mã hộ đã tồn tại.");
+    if (!existing && editing) throw new Error("Hồ sơ đã thay đổi. Vui lòng mở lại.");
+    if (existing) {
+      for (const bill of data.bills.filter(b=>b.houseId===existing.id)) {
+        bill.householdName ??= existing.name;
+        bill.householdAddress ??= existing.address;
+      }
+      Object.assign(existing,record);
+    } else {
+      data.households.push(record);
+    }
+    return record;
+  }
+
+  function updateBillFee(data,billId,fee) {
+    validateFee(fee);
+    const bill=billById(data,billId);
+    if (!bill || paymentOf(data,bill.id)) throw new Error("Chỉ chỉnh được phiếu chưa thanh toán.");
+    bill.items[0].amount=fee;
+  }
+
+  const hasReminder = (data,billId,day) => data.reminders.some(r=>r.billId===billId && r.day===day);
+
+  function sendReminder(data,billId,at,day) {
+    const bill=billById(data,billId);
+    if (!bill || paymentOf(data,bill.id)) throw new Error("Chỉ nhắc các phiếu chưa thanh toán.");
+    if (hasReminder(data,billId,day)) throw new Error("Phiếu đã được nhắc trong hôm nay.");
+    const item={id:"NH-"+String(data.reminders.length+1).padStart(3,"0"),billId:bill.id,houseId:bill.houseId,at,day,readAt:null};
+    data.reminders.push(item);
+    return item;
   }
 
   function recordPayment(data,billId,method,operator,at) {
     const bill = billById(data,billId);
     if (!bill || !["qr","wallet","cash"].includes(method)) throw new Error("Phiếu thu không hợp lệ.");
     if (paymentOf(data,billId)) throw new Error("Phiếu này đã được thanh toán.");
-    if ((method==="cash" || operator) && !allows(operator,bill.houseId)) {
+    if ((method==="cash" || operator) && !allows(data,operator,bill.houseId)) {
       throw new Error("Nhân viên chỉ thu phí cho các hộ trong tuyến được giao.");
     }
     const payment = {
@@ -155,11 +230,11 @@
       }
     }
     for (const ticket of old.tickets ?? []) {
-      if (!home(ticket.house)) continue;
+      if (!home(data,ticket.house)) continue;
       const migrated = {
         id:ticket.id,houseId:ticket.house,topic:Math.max(0,feedbackTopics.indexOf(ticket.reason)),
         note:ticket.note || "",status:ticket.status,at:null,events:[],
-        assignedTo:ticket.status==="new" ? null : collectors.find(c=>allows(c.id,ticket.house))?.id ?? null,
+        assignedTo:ticket.status==="new" ? null : collectors.find(c=>allows(data,c.id,ticket.house))?.id ?? null,
       };
       const existing = data.tickets.find(t=>t.id===ticket.id);
       if (existing) Object.assign(existing,migrated);
@@ -169,9 +244,10 @@
   }
 
   globalThis.Ledger = {
-    collectors, points, homes, activePeriod, visitDay, feedbackTopics, incidentTypes,
-    collector, home, point, allows, billRef, amountOf, seed, migrate, billById, paymentOf,
+    collectors, points, activePeriod, visitDay, feedbackTopics, incidentTypes,
+    collector, home, point, allows, billRef, amountOf, seed, hydrate, migrate, billById, paymentOf,
     batchOf, batchOfId, paymentById, deposited, cashLoose, totalPayments,
-    issuePeriod, recordPayment, receiveCash, reconciliation, cashSummary,
+    issuePeriod, issueForHouse, updateHouse, updateBillFee, hasReminder, sendReminder,
+    recordPayment, receiveCash, reconciliation, cashSummary,
   };
 })();
